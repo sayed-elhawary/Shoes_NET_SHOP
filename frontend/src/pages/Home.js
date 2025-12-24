@@ -1,3 +1,4 @@
+// frontend/src/pages/Home.js (النسخة المعدلة كاملة - اللون أحمر فقط)
 import { useState, useEffect, useRef, useCallback, useLayoutEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import axios from 'axios';
@@ -31,6 +32,7 @@ const Home = () => {
   const [showFloatingChatButton, setShowFloatingChatButton] = useState(true);
   const [showNewMessageBanner, setShowNewMessageBanner] = useState(false);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+  const [showChatList, setShowChatList] = useState(false); // حالة جديدة لعرض قائمة الطلبات
 
   // Refs
   const socketRef = useRef(null);
@@ -40,7 +42,7 @@ const Home = () => {
   const pollingIntervalRef = useRef(null);
   const previousUnreadCountRef = useRef(0);
   const notificationSoundRef = useRef(null);
-  const messageInputRef = useRef(null); // تم تغيير الاسم لتجنب أي تعارض
+  const messageInputRef = useRef(null);
 
   const navigate = useNavigate();
 
@@ -157,7 +159,7 @@ const Home = () => {
       if (saved) setCart(JSON.parse(saved));
     }
     if (role === 'customer' && userId) {
-      axios.get(`${process.env.REACT_APP_API_URL}/api/orders/user/${userId}`, {
+      axios.get(`${process.env.REACT_APP_API_URL}/orders/user/${userId}`, {
         headers: { Authorization: `Bearer ${token}` },
       }).then(res => setPreviousOrders(res.data)).catch(() => {});
     }
@@ -415,13 +417,13 @@ const Home = () => {
 
   const addToCart = (product) => {
     const currentIdx = currentMediaIndex[product._id] || 0;
-    const videosCount = product.videos?.length || 0;
+    const videosCount = product.videos && product.videos.length > 0 ? product.videos.length : 0;
     if (currentIdx < videosCount) {
       alert('اختر صورة أولاً');
       return;
     }
     const imgIndex = currentIdx - videosCount;
-    const selectedImage = product.images[imgIndex] || 'placeholder.jpg';
+    const selectedImage = product.images?.[imgIndex] || 'placeholder.jpg';
     setCart(prev => {
       const exists = prev.find(i => i.product._id === product._id && i.selectedImage === selectedImage);
       if (exists) {
@@ -450,14 +452,28 @@ const Home = () => {
     if (!token || !userId) return navigate('/login');
     if (previousOrders.length > 0 && !window.confirm('لقد طلبت سابقًا، هل تريد الطلب مجددًا؟')) return;
     setIsSubmitting(true);
-    const promises = cart.map(item => axios.post(`${process.env.REACT_APP_API_URL}/api/orders`, {
-      product: item.product._id,
-      vendor: item.product.vendor._id || item.product.vendor,
-      quantity: item.quantity,
-      user: userId,
-      address: orderForm.address,
-      selectedImage: item.selectedImage
-    }, { headers: { Authorization: `Bearer ${token}` }}));
+    // تجميع السلة حسب التاجر
+    const groupedCart = {};
+    cart.forEach(item => {
+      const vendorId = item.product.vendor?._id || item.product.vendor;
+      if (!groupedCart[vendorId]) {
+        groupedCart[vendorId] = [];
+      }
+      groupedCart[vendorId].push({
+        product: item.product._id,
+        quantity: item.quantity,
+        selectedImage: item.selectedImage
+      });
+    });
+    // إنشاء promises لكل مجموعة (طلب مجمع لكل تاجر)
+    const promises = Object.keys(groupedCart).map(vendorId => {
+      return axios.post(`${process.env.REACT_APP_API_URL}/api/orders`, {
+        vendor: vendorId,
+        items: groupedCart[vendorId],
+        user: userId,
+        address: orderForm.address
+      }, { headers: { Authorization: `Bearer ${token}` } });
+    });
     Promise.all(promises)
       .then(() => {
         alert('تم الطلب بنجاح!');
@@ -543,20 +559,16 @@ const Home = () => {
   const onEmojiClick = (emojiData) => {
     const emoji = emojiData.emoji;
     if (!emoji || !messageInputRef.current) return;
-
     const input = messageInputRef.current;
     const start = input.selectionStart || 0;
     const end = input.selectionEnd || 0;
     const newText = newMessage.substring(0, start) + emoji + newMessage.substring(end);
-
     setNewMessage(newText);
-
     setTimeout(() => {
       input.focus();
       const cursorPos = start + emoji.length;
       input.setSelectionRange(cursorPos, cursorPos);
     }, 0);
-
     setShowEmojiPicker(false);
   };
 
@@ -564,10 +576,10 @@ const Home = () => {
   const cartItemsCount = cart.reduce((a, i) => a + i.quantity, 0);
 
   return (
-    <div className="min-h-screen bg-[#18191a] text-white relative overflow-x-hidden">
-      <div className="absolute inset-0 opacity-5">
-        <div className="absolute top-0 left-0 w-96 h-96 bg-red-900 rounded-full" />
-        <div className="absolute bottom-0 right-0 w-80 h-80 bg-red-800 rounded-full" />
+    <div className="min-h-screen flex flex-col items-center justify-center p-4 bg-black text-white relative overflow-hidden">
+      <div className="fixed inset-0 pointer-events-none">
+        <div className="absolute top-0 left-0 w-96 h-96 bg-red-900/10 rounded-full blur-3xl" />
+        <div className="absolute bottom-0 right-0 w-80 h-80 bg-red-800/10 rounded-full blur-3xl" />
       </div>
       <div className="relative z-10 max-w-7xl mx-auto p-4 pb-32">
         <div className="flex flex-col sm:flex-row justify-between items-center mb-8 gap-4">
@@ -649,7 +661,7 @@ const Home = () => {
                         <p>التاجر: <Link to={`/vendors/${product.vendor?._id}/products`} className="text-red-400 hover:underline">{product.vendor?.name || 'غير معروف'}</Link></p>
                         <p>النوع: {product.type}</p>
                         <p>سعر الكرتونة: <span className="font-bold">{product.price}</span> جنيه</p>
-                        <p>سعر الجوز: <span className="font-bold text-green-400">{(product.price / product.quantityPerCarton).toFixed(2)}</span> جنيه</p>
+                        <p>سعر الجوز: <span className="font-bold text-red-400">{(product.price / product.quantityPerCarton).toFixed(2)}</span> جنيه</p>
                         <p>الكرتونة: {product.quantityPerCarton} جوز</p>
                         <p>المصنع: {product.manufacturer}</p>
                       </div>
@@ -669,7 +681,7 @@ const Home = () => {
 
       {/* Floating Cart Button */}
       {userRole === 'customer' && (
-        <button onClick={() => setShowCartModal(true)} className="fixed bottom-6 left-6 z-50 w-16 h-16 bg-emerald-600 rounded-full shadow-lg flex items-center justify-center hover:scale-110 transition">
+        <button onClick={() => setShowCartModal(true)} className="fixed bottom-6 left-6 z-50 w-16 h-16 bg-red-600 rounded-full shadow-lg flex items-center justify-center hover:scale-110 transition">
           <svg className="w-8 h-8 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 3h2l.4 2M7 13h10l4-8H5.4M7 13L5.4 5M7 13l-2.293 2.293c-.63.63-.184 1.707.707 1.707H17m0 0a2 2 0 100 4 2 2 0 000-4zm-8 2a2 2 0 11-4 0 2 2 0 014 0z" />
           </svg>
@@ -679,7 +691,7 @@ const Home = () => {
 
       {/* Toast */}
       {showAddedToCart && (
-        <div className="fixed top-6 right-6 bg-red-600 text-white px-5 py-3 rounded-full z-50 animate-pulse">تمت الإضافة</div>
+        <div className="fixed top-6 right-6 bg-red-600 text-white px-5 py-3 rounded-full z-50">تمت الإضافة</div>
       )}
 
       {/* Cart Modal */}
@@ -841,11 +853,8 @@ const Home = () => {
       {/* Floating WhatsApp Button */}
       {(userRole === 'customer' || userRole === 'vendor') && totalUnread > 0 && showFloatingChatButton && (
         <button
-          onClick={() => {
-            const orderWithUnread = orders.find(o => o.unreadCount > 0 && !o.isGrouped);
-            openMessages(orderWithUnread || orders[0]);
-          }}
-          className="fixed bottom-6 right-6 z-50 w-16 h-16 bg-[#25d366] rounded-full shadow-2xl flex items-center justify-center animate-bounce"
+          onClick={() => setShowChatList(true)}
+          className="fixed bottom-6 right-6 z-50 w-16 h-16 bg-red-600 rounded-full shadow-2xl flex items-center justify-center"
         >
           <svg className="w-9 h-9 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
@@ -854,6 +863,41 @@ const Home = () => {
             {totalUnread > 99 ? '99+' : totalUnread}
           </span>
         </button>
+      )}
+
+      {/* Chat List Modal */}
+      {showChatList && (
+        <div className="fixed inset-0 bg-black/80 z-50 flex items-center justify-center p-4" onClick={() => setShowChatList(false)}>
+          <div className="bg-slate-900 p-8 rounded-3xl max-w-lg w-full" onClick={e => e.stopPropagation()}>
+            <h2 className="text-2xl font-bold text-red-500 mb-6 text-right">اختر الطلب</h2>
+            {orders.length === 0 ? <p className="text-center text-slate-400">لا توجد طلبات</p> : (
+              <div className="space-y-4 max-h-96 overflow-y-auto">
+                {orders.map(order => (
+                  !order.isGrouped && (
+                    <button
+                      key={order._id}
+                      onClick={() => {
+                        setShowChatList(false);
+                        openMessages(order);
+                      }}
+                      className="w-full flex items-center gap-4 p-3 bg-slate-800 rounded-xl hover:bg-slate-700 transition"
+                    >
+                      <div className="w-10 h-10 bg-gray-500 rounded-full"></div>
+                      <div className="flex-1 text-right">
+                        <p className="font-semibold text-white">طلب #{order.orderNumber}</p>
+                        <p className="text-sm text-slate-400">التاجر: {order.vendorName || 'غير معروف'}</p>
+                      </div>
+                      {order.unreadCount > 0 && (
+                        <span className="bg-red-600 text-white text-xs rounded-full px-2 py-1">{order.unreadCount}</span>
+                      )}
+                    </button>
+                  )
+                ))}
+              </div>
+            )}
+            <button onClick={() => setShowChatList(false)} className="w-full mt-6 py-3 bg-gray-700 text-white font-bold rounded-xl hover:bg-gray-600">إغلاق</button>
+          </div>
+        </div>
       )}
     </div>
   );

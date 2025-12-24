@@ -6,10 +6,10 @@ const dotenv = require('dotenv');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
-const { Server } = require('socket.io');
 dotenv.config();
 
 const app = express();
+const server = http.createServer(app);
 
 // === CORS ===
 app.use(cors({
@@ -18,7 +18,7 @@ app.use(cors({
   credentials: true
 }));
 
-// === JSON + URLENCODED (حجم كبير جدًا عشان الرفع) ===
+// === JSON + URLENCODED ===
 app.use(express.json({ limit: '550mb' }));
 app.use(express.urlencoded({ limit: '550mb', extended: true }));
 
@@ -48,7 +48,7 @@ if (!fs.existsSync(publicDir)) {
   console.log('Created public directory');
 }
 
-// === Static Files with Fallback + Cache قوي جدًا ===
+// === Static Files ===
 app.use('/Uploads', (req, res, next) => {
   const filePath = path.join(uploadsDir, req.path);
   if (!fs.existsSync(filePath)) {
@@ -70,35 +70,14 @@ app.use('/Uploads', (req, res, next) => {
 
 app.use(express.static(publicDir));
 
-// === MongoDB ===
-mongoose.connect(process.env.MONGO_URI, {
-  useNewUrlParser: true,
-  useUnifiedTopology: true,
-})
-.then(() => console.log('MongoDB connected'))
-.catch(err => console.error('MongoDB error:', err));
-
-// === Routes ===
-app.use('/api/products', require('./routes/products'));
-app.use('/api/vendors', require('./routes/vendors'));
-app.use('/api/orders', require('./routes/orders'));
-app.use('/api/auth', require('./routes/auth'));
-
-// === Global Error Handler ===
-app.use((err, req, res, next) => {
-  console.error('Global error:', err);
-  if (err instanceof SyntaxError && err.status === 413) {
-    return res.status(413).json({ message: 'حجم الطلب كبير جدًا' });
-  }
-  res.status(err.status || 500).json({
-    message: err.message || 'خطأ داخلي في السيرفر'
-  });
-});
-
-// === Socket.IO Setup ===
-const server = http.createServer(app);
-const io = new Server(server, {
-  cors: { origin: '*', methods: ['GET', 'POST'], credentials: true },
+// === Socket.IO Setup - الحل النهائي لمشكلة الـ 404 ===
+const io = require('socket.io')(server, {
+  path: '/socket.io/',
+  cors: {
+    origin: '*',
+    methods: ['GET', 'POST'],
+    credentials: true
+  },
   pingTimeout: 60000,
   pingInterval: 25000
 });
@@ -139,8 +118,37 @@ async function emitUnreadCountUpdate(orderId, io) {
   }
 }
 
+async function markDeliveredForUser(userId, role, io) {
+  try {
+    const Order = require('./models/Order');
+    const query = role === 'customer' ? { user: userId }
+                : role === 'vendor' ? { 'product.vendor': userId }
+                : role === 'admin' ? {} : null;
+    if (!query) return;
+    const orders = await Order.find(query).populate('product', 'vendor');
+    for (let order of orders) {
+      const from = role === 'customer' ? 'vendor' : 'customer';
+      let updated = false;
+      for (let msg of order.messages) {
+        if (msg.from === from && !msg.isDelivered) {
+          msg.isDelivered = true;
+          updated = true;
+        }
+      }
+      if (updated) {
+        await order.save();
+        io.to(`order_${order._id}`).emit('messagesUpdated', order.messages);
+        emitUnreadCountUpdate(order._id, io);
+      }
+    }
+  } catch (err) {
+    console.error('markDelivered error:', err);
+  }
+}
+
+// === Socket.IO Events ===
 io.on('connection', (socket) => {
-  console.log('New socket:', socket.id);
+  console.log('New socket connected:', socket.id); // لازم تشوف دي في الـ logs بعد التعديل
 
   const queryRole = socket.handshake.query.role;
   if (queryRole === 'admin') {
@@ -154,7 +162,6 @@ io.on('connection', (socket) => {
       socket.emit('error', { message: 'userId or role missing' });
       return;
     }
-
     if (onlineUsers.has(userId)) {
       const old = onlineUsers.get(userId);
       if (old.socketId !== socket.id) {
@@ -162,7 +169,6 @@ io.on('connection', (socket) => {
         if (oldSocket) oldSocket.disconnect();
       }
     }
-
     let userName = 'مجهول';
     try {
       if (role === 'customer') {
@@ -179,13 +185,13 @@ io.on('connection', (socket) => {
     } catch (err) {
       console.error('Name fetch error:', err);
     }
-
     onlineUsers.set(userId, {
       socketId: socket.id,
       role,
       name: userName,
       connectedAt: new Date()
     });
+    socket.userId = userId;
     socket.join(`user_${userId}`);
     if (role === 'admin') {
       socket.join('admin_room');
@@ -222,40 +228,38 @@ io.on('connection', (socket) => {
   });
 });
 
-async function markDeliveredForUser(userId, role, io) {
-  try {
-    const Order = require('./models/Order');
-    const query = role === 'customer' ? { user: userId }
-                : role === 'vendor' ? { 'product.vendor': userId }
-                : role === 'admin' ? {} : null;
-    if (!query) return;
-    const orders = await Order.find(query).populate('product', 'vendor');
-    for (let order of orders) {
-      const from = role === 'customer' ? 'vendor' : 'customer';
-      let updated = false;
-      for (let msg of order.messages) {
-        if (msg.from === from && !msg.isDelivered) {
-          msg.isDelivered = true;
-          updated = true;
-        }
-      }
-      if (updated) {
-        await order.save();
-        io.to(`order_${order._id}`).emit('messagesUpdated', order.messages);
-        emitUnreadCountUpdate(order._id, io);
-      }
-    }
-  } catch (err) {
-    console.error('markDelivered error:', err);
-  }
-}
-
 setInterval(broadcastOnlineUsersUpdate, 15000);
 app.set('emitUnreadCountUpdate', emitUnreadCountUpdate);
 
+// === MongoDB Connection ===
+mongoose.connect(process.env.MONGO_URI, {
+  useNewUrlParser: true,
+  useUnifiedTopology: true,
+})
+.then(() => console.log('MongoDB connected'))
+.catch(err => console.error('MongoDB error:', err));
+
+// === Routes ===
+app.use('/api/products', require('./routes/products'));
+app.use('/api/vendors', require('./routes/vendors'));
+app.use('/api/orders', require('./routes/orders'));
+app.use('/api/auth', require('./routes/auth'));
+
+// === Global Error Handler ===
+app.use((err, req, res, next) => {
+  console.error('Global error:', err);
+  if (err instanceof SyntaxError && err.status === 413) {
+    return res.status(413).json({ message: 'حجم الطلب كبير جدًا' });
+  }
+  res.status(err.status || 500).json({
+    message: err.message || 'خطأ داخلي في السيرفر'
+  });
+});
+
+// === Start Server ===
 const PORT = process.env.PORT || 5000;
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`Server running on http://72.60.186.188:${PORT}`); // تم تصليح الـ http//
+  console.log(`Server running on http://72.60.186.188:${PORT}`);
   console.log(`API: https://shoesnet.shop/api`);
-  console.log(`Socket.IO: Heartbeat every 15s`);
+  console.log(`Socket.IO ready on path: /socket.io/`);
 });

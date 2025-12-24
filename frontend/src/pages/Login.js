@@ -3,6 +3,7 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import axios from 'axios';
+
 const API_URL = process.env.REACT_APP_API_URL || 'http://localhost:5000';
 
 const CustomLoadingSpinner = () => (
@@ -24,9 +25,8 @@ const Login = () => {
   const [showIntro, setShowIntro] = useState(true);
   const [showForm, setShowForm] = useState(false);
   const [isRegistering, setIsRegistering] = useState(false);
-  const [savedEmails, setSavedEmails] = useState([]);
+  const [savedAccounts, setSavedAccounts] = useState([]); // حفظ كامل (email/phone + password)
   const [showDropdown, setShowDropdown] = useState(false);
-  const [toast, setToast] = useState(null);
   const navigate = useNavigate();
   const dropdownRef = useRef(null);
 
@@ -34,13 +34,16 @@ const Login = () => {
   useEffect(() => {
     const load = () => {
       try {
-        const data = localStorage.getItem('savedLogins');
+        const data = localStorage.getItem('savedAccounts');
         if (data) {
           const parsed = JSON.parse(data);
-          setSavedEmails(parsed.slice(0, 8));
-          const last = localStorage.getItem('lastLoginEmail');
-          if (last && parsed.includes(last)) {
-            setForm(prev => ({ ...prev, emailOrPhone: last }));
+          setSavedAccounts(parsed.slice(0, 8));
+          const last = localStorage.getItem('lastLoginEmailOrPhone');
+          if (last) {
+            const lastAccount = parsed.find(acc => acc.emailOrPhone === last);
+            if (lastAccount) {
+              setForm({ emailOrPhone: lastAccount.emailOrPhone, password: lastAccount.password });
+            }
           }
         }
       } catch (e) { /* ignore */ }
@@ -52,34 +55,36 @@ const Login = () => {
     }
   }, []);
 
-  // حفظ الإيميل/التليفون
-  const saveEmailOrPhone = useCallback((emailOrPhone) => {
-    if (!emailOrPhone.trim()) return;
+  // حفظ الحساب كامل (email/phone + password)
+  const saveAccount = useCallback((emailOrPhone, password) => {
+    if (!emailOrPhone.trim() || !password) return;
     try {
       const cleaned = emailOrPhone.trim();
-      let updated = [cleaned];
-      const prev = JSON.parse(localStorage.getItem('savedLogins') || '[]');
-      updated = [...updated, ...prev.filter(x => x !== cleaned)].slice(0, 8);
-      localStorage.setItem('savedLogins', JSON.stringify(updated));
-      localStorage.setItem('lastLoginEmail', cleaned);
-      setSavedEmails(updated);
+      const newAccount = { emailOrPhone: cleaned, password };
+      let updated = [newAccount];
+      const prev = JSON.parse(localStorage.getItem('savedAccounts') || '[]');
+      updated = [...updated, ...prev.filter(x => x.emailOrPhone !== cleaned)].slice(0, 8);
+      localStorage.setItem('savedAccounts', JSON.stringify(updated));
+      localStorage.setItem('lastLoginEmailOrPhone', cleaned);
+      setSavedAccounts(updated);
     } catch (e) { /* ignore */ }
   }, []);
 
-  const selectSaved = (value) => {
-    setForm(prev => ({ ...prev, emailOrPhone: value, password: '' }));
+  const selectSaved = (account) => {
+    setForm({ emailOrPhone: account.emailOrPhone, password: account.password });
     setShowDropdown(false);
-    localStorage.setItem('lastLoginEmail', value);
+    localStorage.setItem('lastLoginEmailOrPhone', account.emailOrPhone);
   };
 
-  const deleteSaved = (e, value) => {
+  const deleteSaved = (e, emailOrPhone) => {
     e.stopPropagation();
     try {
-      const filtered = savedEmails.filter(x => x !== value);
-      localStorage.setItem('savedLogins', JSON.stringify(filtered));
-      setSavedEmails(filtered);
-      if (localStorage.getItem('lastLoginEmail') === value) {
-        localStorage.removeItem('lastLoginEmail');
+      const filtered = savedAccounts.filter(x => x.emailOrPhone !== emailOrPhone);
+      localStorage.setItem('savedAccounts', JSON.stringify(filtered));
+      setSavedAccounts(filtered);
+      if (localStorage.getItem('lastLoginEmailOrPhone') === emailOrPhone) {
+        localStorage.removeItem('lastLoginEmailOrPhone');
+        setForm({ emailOrPhone: '', password: '' });
       }
     } catch (e) { /* ignore */ }
   };
@@ -104,25 +109,6 @@ const Login = () => {
     };
   }, []);
 
-  // إشعارات الواتساب
-  useEffect(() => {
-    const messages = [
-      "للشكاوي والاستفسارات تواصل معانا",
-      "لتفعيل الحساب تواصل معانا على واتساب"
-    ];
-    let index = 0;
-    const showNextToast = () => {
-      setToast(messages[index]);
-      index = (index + 1) % messages.length;
-      setTimeout(() => {
-        setToast(null);
-      }, 4000);
-    };
-    const interval = setInterval(showNextToast, 5000);
-    setTimeout(showNextToast, 3000);
-    return () => clearInterval(interval);
-  }, []);
-
   const handleLogin = async (e) => {
     e.preventDefault();
     setError('');
@@ -136,7 +122,10 @@ const Login = () => {
       localStorage.setItem('role', res.data.role);
       localStorage.setItem('userId', res.data.userId);
       window.dispatchEvent(new Event('authChange'));
-      saveEmailOrPhone(form.emailOrPhone);
+
+      // حفظ الحساب بعد تسجيل الدخول الناجح
+      saveAccount(form.emailOrPhone, form.password);
+
       setTimeout(() => {
         const role = res.data.role;
         if (role === 'admin') navigate('/admin');
@@ -182,7 +171,6 @@ const Login = () => {
         <div className="absolute top-0 left-0 w-96 h-96 bg-red-900/10 rounded-full blur-3xl" />
         <div className="absolute bottom-0 right-0 w-80 h-80 bg-red-800/10 rounded-full blur-3xl" />
       </div>
-
       <div className="relative z-10 w-full max-w-md">
         {/* إنترو */}
         <AnimatePresence>
@@ -211,7 +199,6 @@ const Login = () => {
             </motion.div>
           )}
         </AnimatePresence>
-
         {/* الفورم */}
         <AnimatePresence>
           {showForm && (
@@ -237,7 +224,6 @@ const Login = () => {
                   إنشاء حساب
                 </button>
               </div>
-
               {error && (
                 <motion.div className="bg-red-500/20 border border-red-500/50 text-red-300 p-3 rounded-xl mb-4 text-center text-sm"
                   initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
@@ -250,7 +236,6 @@ const Login = () => {
                   {success}
                 </motion.div>
               )}
-
               {!isRegistering ? (
                 <form onSubmit={handleLogin} className="space-y-5">
                   <div className="relative" ref={dropdownRef}>
@@ -261,32 +246,33 @@ const Login = () => {
                       type="text"
                       value={form.emailOrPhone}
                       onChange={(e) => setForm(prev => ({ ...prev, emailOrPhone: e.target.value }))}
-                      onFocus={() => savedEmails.length > 0 && setShowDropdown(true)}
+                      onFocus={() => savedAccounts.length > 0 && setShowDropdown(true)}
                       className="w-full p-4 bg-[#3a3b3c]/70 border border-gray-600 rounded-xl text-white placeholder-gray-400 text-sm focus:outline-none focus:border-red-500 focus:ring-2 focus:ring-red-500/30 transition-all"
                       placeholder="example@domain.com أو 01xxxxxxxxx"
                       required
                       autoComplete="username"
                     />
                     <AnimatePresence>
-                      {showDropdown && savedEmails.length > 0 && (
+                      {showDropdown && savedAccounts.length > 0 && (
                         <motion.div
                           initial={{ opacity: 0, y: -10 }}
                           animate={{ opacity: 1, y: 0 }}
                           exit={{ opacity: 0, y: -10 }}
                           className="absolute top-full left-0 right-0 mt-2 bg-[#2d2d2d] border border-gray-600 rounded-xl shadow-2xl z-50 max-h-60 overflow-y-auto"
                         >
-                          {savedEmails.map((item, i) => (
+                          {savedAccounts.map((acc, i) => (
                             <div
                               key={i}
-                              onClick={() => selectSaved(item)}
+                              onClick={() => selectSaved(acc)}
                               className="px-4 py-3 hover:bg-red-900/40 cursor-pointer flex justify-between items-center border-b border-gray-700 last:border-0"
                             >
                               <div className="text-right">
-                                <p className="text-sm font-medium text-white truncate">{item}</p>
+                                <p className="text-sm font-medium text-white truncate">{acc.emailOrPhone}</p>
+                                <p className="text-xs text-gray-400">كلمة المرور محفوظة</p>
                               </div>
                               <button
                                 type="button"
-                                onClick={(e) => deleteSaved(e, item)}
+                                onClick={(e) => deleteSaved(e, acc.emailOrPhone)}
                                 className="text-red-400 text-xs hover:text-red-300 mr-2"
                               >
                                 حذف
@@ -297,7 +283,6 @@ const Login = () => {
                       )}
                     </AnimatePresence>
                   </div>
-
                   <div>
                     <label className="block text-white/80 text-sm mb-2 text-right font-medium">
                       كلمة المرور
@@ -312,7 +297,6 @@ const Login = () => {
                       autoComplete="current-password"
                     />
                   </div>
-
                   <button
                     type="submit"
                     disabled={loading}
@@ -344,7 +328,6 @@ const Login = () => {
                   </button>
                 </form>
               )}
-
               <p className="text-center mt-6 text-gray-400 text-xs">
                 أدمن: admin@test.com / 123456<br />
                 العملاء: سجلوا وانتظروا الموافقة
@@ -352,30 +335,8 @@ const Login = () => {
             </motion.div>
           )}
         </AnimatePresence>
-
-        {/* زر واتساب عائم + الإشعارات تطلع فوقه من غير ما تحرك الزر أبدًا */}
+        {/* زر واتساب عائم */}
         <div className="fixed bottom-6 left-6 z-50">
-          {/* Toast مطلق فوق الزر تمامًا */}
-          <AnimatePresence>
-            {toast && (
-              <motion.div
-                initial={{ opacity: 0, y: 20 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: 20 }}
-                transition={{ type: "spring", stiffness: 300, damping: 25 }}
-                className="absolute bottom-full left-1/2 -translate-x-1/2 mb-3 w-max max-w-[280px] pointer-events-none"
-              >
-                <div className="bg-gradient-to-r from-green-600 to-green-700 text-white px-5 py-3 rounded-2xl shadow-2xl flex items-center gap-3 border border-green-400">
-                  <svg className="h-5 w-5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 12h.01M12 12h.01M16 12h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                  </svg>
-                  <p className="text-xs font-medium text-right leading-tight">{toast}</p>
-                </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
-
-          {/* زر الواتساب - مش هيتحرك أبدًا */}
           <motion.button
             onClick={openWhatsApp}
             className="bg-white p-4 rounded-full shadow-2xl hover:scale-110 transition-all border-4 border-green-500 block"
@@ -394,7 +355,6 @@ const Login = () => {
           </motion.button>
         </div>
       </div>
-
       <style jsx>{`
         .rotating-ring {
           position: absolute;

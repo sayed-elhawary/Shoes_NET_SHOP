@@ -3,6 +3,7 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import axios from 'axios';
+import { Preferences } from '@capacitor/preferences';
 
 const API_URL = process.env.REACT_APP_API_URL || 'http://localhost:5000';
 
@@ -25,70 +26,128 @@ const Login = () => {
   const [showIntro, setShowIntro] = useState(true);
   const [showForm, setShowForm] = useState(false);
   const [isRegistering, setIsRegistering] = useState(false);
-  const [savedAccounts, setSavedAccounts] = useState([]); // حفظ كامل (email/phone + password)
+  const [savedAccounts, setSavedAccounts] = useState([]);
   const [showDropdown, setShowDropdown] = useState(false);
   const navigate = useNavigate();
   const dropdownRef = useRef(null);
 
-  // تحميل الحسابات المحفوظة
+  // دالة عامة للقراءة (تجرب Preferences أولاً، ثم localStorage)
+  const getStorageItem = async (key) => {
+    try {
+      const { value } = await Preferences.get({ key });
+      if (value !== null) return value;
+    } catch (e) {
+      // ignore
+    }
+    return localStorage.getItem(key);
+  };
+
+  // دالة عامة للكتابة (تكتب في الاثنين)
+  const setStorageItem = async (key, value) => {
+    try {
+      await Preferences.set({ key, value });
+    } catch (e) {
+      // ignore
+    }
+    localStorage.setItem(key, value);
+  };
+
+  // دالة عامة للحذف (تحذف من الاثنين)
+  const removeStorageItem = async (key) => {
+    try {
+      await Preferences.remove({ key });
+    } catch (e) {
+      // ignore
+    }
+    localStorage.removeItem(key);
+  };
+
+  // تحميل الحسابات المحفوظة (من Preferences أو localStorage)
   useEffect(() => {
-    const load = () => {
+    const loadSavedData = async () => {
       try {
-        const data = localStorage.getItem('savedAccounts');
+        const data = await getStorageItem('savedAccounts');
         if (data) {
           const parsed = JSON.parse(data);
-          setSavedAccounts(parsed.slice(0, 8));
-          const last = localStorage.getItem('lastLoginEmailOrPhone');
+          const limited = parsed.slice(0, 8);
+          setSavedAccounts(limited);
+
+          const last = await getStorageItem('lastLoginEmailOrPhone');
           if (last) {
-            const lastAccount = parsed.find(acc => acc.emailOrPhone === last);
+            const lastAccount = limited.find(acc => acc.emailOrPhone === last);
             if (lastAccount) {
-              setForm({ emailOrPhone: lastAccount.emailOrPhone, password: lastAccount.password });
+              setForm({
+                emailOrPhone: lastAccount.emailOrPhone,
+                password: lastAccount.password,
+              });
             }
           }
         }
-      } catch (e) { /* ignore */ }
+      } catch (e) {
+        // ignore
+      }
     };
+
     if ('requestIdleCallback' in window) {
-      requestIdleCallback(load);
+      requestIdleCallback(loadSavedData);
     } else {
-      setTimeout(load, 50);
+      setTimeout(loadSavedData, 50);
     }
   }, []);
 
-  // حفظ الحساب كامل (email/phone + password)
-  const saveAccount = useCallback((emailOrPhone, password) => {
+  // حفظ حساب جديد (يكتب في الاثنين: Preferences + localStorage)
+  const saveAccount = useCallback(async (emailOrPhone, password) => {
     if (!emailOrPhone.trim() || !password) return;
+
+    const cleaned = emailOrPhone.trim();
+    const newAccount = { emailOrPhone: cleaned, password };
+
     try {
-      const cleaned = emailOrPhone.trim();
-      const newAccount = { emailOrPhone: cleaned, password };
-      let updated = [newAccount];
-      const prev = JSON.parse(localStorage.getItem('savedAccounts') || '[]');
-      updated = [...updated, ...prev.filter(x => x.emailOrPhone !== cleaned)].slice(0, 8);
-      localStorage.setItem('savedAccounts', JSON.stringify(updated));
-      localStorage.setItem('lastLoginEmailOrPhone', cleaned);
+      const data = await getStorageItem('savedAccounts');
+      const prev = data ? JSON.parse(data) : [];
+      const filtered = prev.filter(x => x.emailOrPhone !== cleaned);
+      const updated = [newAccount, ...filtered].slice(0, 8);
+
+      await setStorageItem('savedAccounts', JSON.stringify(updated));
+      await setStorageItem('lastLoginEmailOrPhone', cleaned);
       setSavedAccounts(updated);
-    } catch (e) { /* ignore */ }
+    } catch (e) {
+      // ignore
+    }
   }, []);
 
-  const selectSaved = (account) => {
-    setForm({ emailOrPhone: account.emailOrPhone, password: account.password });
+  // اختيار حساب محفوظ
+  const selectSaved = async (account) => {
+    setForm({
+      emailOrPhone: account.emailOrPhone,
+      password: account.password,
+    });
     setShowDropdown(false);
-    localStorage.setItem('lastLoginEmailOrPhone', account.emailOrPhone);
+    await setStorageItem('lastLoginEmailOrPhone', account.emailOrPhone);
   };
 
-  const deleteSaved = (e, emailOrPhone) => {
+  // حذف حساب محفوظ
+  const deleteSaved = async (e, emailOrPhone) => {
     e.stopPropagation();
     try {
-      const filtered = savedAccounts.filter(x => x.emailOrPhone !== emailOrPhone);
-      localStorage.setItem('savedAccounts', JSON.stringify(filtered));
+      const data = await getStorageItem('savedAccounts');
+      const prev = data ? JSON.parse(data) : [];
+      const filtered = prev.filter(x => x.emailOrPhone !== emailOrPhone);
+
+      await setStorageItem('savedAccounts', JSON.stringify(filtered));
       setSavedAccounts(filtered);
-      if (localStorage.getItem('lastLoginEmailOrPhone') === emailOrPhone) {
-        localStorage.removeItem('lastLoginEmailOrPhone');
+
+      const last = await getStorageItem('lastLoginEmailOrPhone');
+      if (last === emailOrPhone) {
+        await removeStorageItem('lastLoginEmailOrPhone');
         setForm({ emailOrPhone: '', password: '' });
       }
-    } catch (e) { /* ignore */ }
+    } catch (e) {
+      // ignore
+    }
   };
 
+  // إغلاق الـ dropdown عند الكبس بره
   useEffect(() => {
     const handleClickOutside = (e) => {
       if (dropdownRef.current && !dropdownRef.current.contains(e.target)) {
@@ -109,6 +168,7 @@ const Login = () => {
     };
   }, []);
 
+  // تسجيل الدخول
   const handleLogin = async (e) => {
     e.preventDefault();
     setError('');
@@ -117,14 +177,16 @@ const Login = () => {
       const payload = /^\d{11}$/.test(form.emailOrPhone)
         ? { phone: form.emailOrPhone, password: form.password }
         : { email: form.emailOrPhone, password: form.password };
+
       const res = await axios.post(`${API_URL}/api/auth/login`, payload);
+
       localStorage.setItem('token', res.data.token);
       localStorage.setItem('role', res.data.role);
       localStorage.setItem('userId', res.data.userId);
       window.dispatchEvent(new Event('authChange'));
 
-      // حفظ الحساب بعد تسجيل الدخول الناجح
-      saveAccount(form.emailOrPhone, form.password);
+      // حفظ الحساب في الاثنين
+      await saveAccount(form.emailOrPhone, form.password);
 
       setTimeout(() => {
         const role = res.data.role;
@@ -139,6 +201,7 @@ const Login = () => {
     }
   };
 
+  // التسجيل
   const handleRegister = async (e) => {
     e.preventDefault();
     setError('');
@@ -171,6 +234,7 @@ const Login = () => {
         <div className="absolute top-0 left-0 w-96 h-96 bg-red-900/10 rounded-full blur-3xl" />
         <div className="absolute bottom-0 right-0 w-80 h-80 bg-red-800/10 rounded-full blur-3xl" />
       </div>
+
       <div className="relative z-10 w-full max-w-md">
         {/* إنترو */}
         <AnimatePresence>
@@ -199,6 +263,7 @@ const Login = () => {
             </motion.div>
           )}
         </AnimatePresence>
+
         {/* الفورم */}
         <AnimatePresence>
           {showForm && (
@@ -224,6 +289,7 @@ const Login = () => {
                   إنشاء حساب
                 </button>
               </div>
+
               {error && (
                 <motion.div className="bg-red-500/20 border border-red-500/50 text-red-300 p-3 rounded-xl mb-4 text-center text-sm"
                   initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
@@ -236,6 +302,7 @@ const Login = () => {
                   {success}
                 </motion.div>
               )}
+
               {!isRegistering ? (
                 <form onSubmit={handleLogin} className="space-y-5">
                   <div className="relative" ref={dropdownRef}>
@@ -283,6 +350,7 @@ const Login = () => {
                       )}
                     </AnimatePresence>
                   </div>
+
                   <div>
                     <label className="block text-white/80 text-sm mb-2 text-right font-medium">
                       كلمة المرور
@@ -297,6 +365,7 @@ const Login = () => {
                       autoComplete="current-password"
                     />
                   </div>
+
                   <button
                     type="submit"
                     disabled={loading}
@@ -328,6 +397,7 @@ const Login = () => {
                   </button>
                 </form>
               )}
+
               <p className="text-center mt-6 text-gray-400 text-xs">
                 أدمن: admin@test.com / 123456<br />
                 العملاء: سجلوا وانتظروا الموافقة
@@ -335,6 +405,7 @@ const Login = () => {
             </motion.div>
           )}
         </AnimatePresence>
+
         {/* زر واتساب عائم */}
         <div className="fixed bottom-6 left-6 z-50">
           <motion.button
@@ -355,6 +426,7 @@ const Login = () => {
           </motion.button>
         </div>
       </div>
+
       <style jsx>{`
         .rotating-ring {
           position: absolute;

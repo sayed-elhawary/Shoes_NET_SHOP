@@ -2,6 +2,13 @@ ext {
     minSdkVersion = 23
     compileSdkVersion = 35
     targetSdkVersion = 35
+    
+    // أضف الخطين دول – أهم حاجة للتحديث
+    versionCode = 2          // غير الرقم ده إلى أكبر من الإصدار القديم
+                             // لو الإصدار الأول كان versionCode 1 → خليه 2
+                             // لو مش عارف، افتح Play Console وشوف الإصدار الحالي
+    versionName = "1.1.0"    // الإصدار اللي هيظهر للمستخدمين، غيره زي ما تحب (مثل 1.0.1 أو 2.0.0)
+
     androidxActivityVersion = '1.9.2'
     androidxAppCompatVersion = '1.7.0'
     androidxCoordinatorLayoutVersion = '1.2.0'

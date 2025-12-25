@@ -1,5 +1,12 @@
 apply plugin: 'com.android.application'
 
+// تحميل الـ signing properties من ملف خارجي (أكثر أمانًا)
+def keystorePropertiesFile = rootProject.file("signing.properties")
+def keystoreProperties = new Properties()
+if (keystorePropertiesFile.exists()) {
+    keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
+}
+
 android {
     namespace "com.ShoesNNet.aapp"
     compileSdk rootProject.ext.compileSdkVersion
@@ -8,10 +15,14 @@ android {
         applicationId "com.ShoesNNet.aapp"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
-        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
 
+        // ←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←
+        // غيّر دول لكل تحديث جديد
+        versionCode 3                  // زود +1 عن الإصدار المرفوع حاليًا
+        versionName "1.2"              // الاسم اللي هيظهر للمستخدمين
+        // ←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←
+
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
             ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
@@ -20,28 +31,40 @@ android {
     // ============ SIGNING CONFIG ============ //
     signingConfigs {
         release {
-            storeFile file("my-release-key.jks")     // نفس الاسم اللي عملته
-            storePassword "01230784495"                   // ← غيرها للباسورد اللي اخترته
-            keyAlias "mykey"                         // ← نفس alias اللي اخترته
-            keyPassword "01230784495"                     // ← نفس باسورد المفتاح
+            // استخدم الملف الخارجي إذا موجود
+            if (keystorePropertiesFile.exists()) {
+                storeFile file(keystoreProperties['STORE_FILE'])
+                storePassword keystoreProperties['STORE_PASSWORD']
+                keyAlias keystoreProperties['KEY_ALIAS']
+                keyPassword keystoreProperties['KEY_PASSWORD']
+            } else {
+                // fallback آمن (هيستخدم فقط لو الملف مش موجود - مش هيحصل عندك)
+                throw new GradleException("Keystore file not found! Please create signing.properties in android folder.")
+            }
         }
     }
 
     buildTypes {
         release {
-            signingConfig signingConfigs.release     // IMPORTANT
-            minifyEnabled true                       // لتقليل الحجم
-            shrinkResources true                     // تقليل حجم الصور والملفات
+            signingConfig signingConfigs.release
+            minifyEnabled true
+            shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
         debug {
-            signingConfig signingConfigs.release     // ممكن تستخدم release key في debug كمان
+            signingConfig signingConfigs.release  // اختياري: نفس الكي في الديباج للاختبار
         }
+    }
+
+    // تحسين أداء البناء
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
     }
 }
 
 repositories {
-    flatDir{
+    flatDir {
         dirs '../capacitor-cordova-android-plugins/src/main/libs', 'libs'
     }
 }
@@ -51,10 +74,8 @@ dependencies {
     implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
-
     implementation project(':capacitor-android')
     implementation project(':capacitor-cordova-android-plugins')
-
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
@@ -70,4 +91,3 @@ try {
 } catch(Exception e) {
     logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
 }
-

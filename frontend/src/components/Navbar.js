@@ -2,6 +2,8 @@
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { Preferences } from '@capacitor/preferences';
+import { Capacitor } from '@capacitor/core';
 
 const Navbar = () => {
   const [user, setUser] = useState(null);
@@ -9,34 +11,77 @@ const Navbar = () => {
   const location = useLocation();
   const navigate = useNavigate();
 
-  // تحديث حالة المستخدم
+  // تحديث حالة المستخدم بناءً على localStorage + Preferences
   useEffect(() => {
-    const updateUser = () => {
-      const token = localStorage.getItem('token');
-      const userRole = localStorage.getItem('role');
+    const updateUser = async () => {
+      let token = localStorage.getItem('token');
+      let userRole = localStorage.getItem('role');
+
+      // لو مفيش في localStorage، جرب Preferences (مهم للموبايل بعد restart)
+      if (!token && Capacitor.isNativePlatform()) {
+        try {
+          const { value: t } = await Preferences.get({ key: 'token' });
+          const { value: r } = await Preferences.get({ key: 'role' });
+          token = t;
+          userRole = r || null;
+
+          if (token) {
+            localStorage.setItem('token', token);
+            localStorage.setItem('role', userRole || '');
+          }
+        } catch (e) {
+          console.warn('Preferences read error in Navbar:', e);
+        }
+      }
+
       if (token && userRole) {
         setUser({ role: userRole });
       } else {
         setUser(null);
       }
     };
+
     updateUser();
+
+    // استمع لكل الأحداث الممكنة
     window.addEventListener('storage', updateUser);
     window.addEventListener('authChange', updateUser);
+    window.addEventListener('focus', updateUser); // مهم جدًا لما ترجع للتطبيق
+
     return () => {
       window.removeEventListener('storage', updateUser);
       window.removeEventListener('authChange', updateUser);
+      window.removeEventListener('focus', updateUser);
     };
   }, []);
 
-  // === تسجيل الخروج ===
-  const handleLogout = () => {
+  // === تسجيل الخروج المحسن ===
+  const handleLogout = async () => {
+    // مسح localStorage
     localStorage.removeItem('token');
     localStorage.removeItem('role');
     localStorage.removeItem('userId');
+
+    // مسح Preferences (الأهم في Capacitor عشان ما يرجعش التوثيق)
+    if (Capacitor.isNativePlatform()) {
+      try {
+        await Preferences.remove({ key: 'token' });
+        await Preferences.remove({ key: 'role' });
+        await Preferences.remove({ key: 'userId' });
+        console.log('✅ Preferences cleared on logout');
+      } catch (e) {
+        console.warn('Failed to clear Preferences on logout:', e);
+      }
+    }
+
     setUser(null);
     setIsMobileMenuOpen(false);
+
+    // إشعار التغيير لكل المكونات
     window.dispatchEvent(new Event('authChange'));
+    window.dispatchEvent(new Event('storage'));
+
+    // التوجيه الفوري لصفحة اللوجين
     navigate('/login', { replace: true });
   };
 
@@ -46,8 +91,13 @@ const Navbar = () => {
   // أنيميشن خفيفة
   const navItemVariants = {
     hover: { scale: 1.03, transition: { duration: 0.2 } },
-    tap: { scale: 0.98, transition: { duration: 0.1 } }
+    tap: { scale: 0.98, transition: { duration: 0.1 } },
   };
+
+  // === حماية أساسية: لو مفيش token خالص، الناف بار كله مش هيترندر ===
+  if (!localStorage.getItem('token')) {
+    return null;
+  }
 
   return (
     <motion.nav
@@ -62,7 +112,7 @@ const Navbar = () => {
           <motion.div whileHover={{ scale: 1.08 }} whileTap={{ scale: 0.95 }}>
             <img
               src="/icon.png"
-              alt="SHOSE NET"
+              alt="Shoes Net"
               className="w-14 h-14 sm:w-16 sm:h-16 object-contain"
             />
           </motion.div>
@@ -102,10 +152,10 @@ const Navbar = () => {
             initial={{ opacity: 0, y: -10 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -10 }}
-            transition={{ 
-              duration: 0.18, 
+            transition={{
+              duration: 0.18,
               ease: "easeOut",
-              staggerChildren: 0.04
+              staggerChildren: 0.04,
             }}
             style={{ willChange: 'transform, opacity' }}
           >
@@ -124,13 +174,15 @@ const Navbar = () => {
       { to: "/vendors", label: "التجار" },
       ...(user ? [{ to: "/orders", label: "الطلبات" }] : []),
       ...(user?.role === 'vendor' ? [{ to: "/vendor", label: "لوحة التاجر" }] : []),
-      ...(user?.role === 'admin' ? [
-        { to: "/admin", label: "لوحة الأدمن" },
-        { to: "/create-vendor", label: "إضافة تاجر", color: "green" },
-        { to: "/create-customer", label: "إضافة عميل", color: "green" },
-        { to: "/block-customer", label: "حظر عميل", color: "red" },
-        { to: "/admin/pending-customers", label: "طلبات التسجيل", color: "yellow" }
-      ] : [])
+      ...(user?.role === 'admin'
+        ? [
+            { to: "/admin", label: "لوحة الأدمن" },
+            { to: "/create-vendor", label: "إضافة تاجر", color: "green" },
+            { to: "/create-customer", label: "إضافة عميل", color: "green" },
+            { to: "/block-customer", label: "حظر عميل", color: "red" },
+            { to: "/admin/pending-customers", label: "طلبات التسجيل", color: "yellow" },
+          ]
+        : []),
     ];
 
     return links.map((link, index) => (
@@ -140,10 +192,10 @@ const Navbar = () => {
         animate={{ opacity: 1, x: 0 }}
         transition={{ delay: index * 0.04 }}
       >
-        <NavLink 
-          to={link.to} 
-          currentPath={location.pathname} 
-          onClick={onClick} 
+        <NavLink
+          to={link.to}
+          currentPath={location.pathname}
+          onClick={onClick}
           color={link.color}
         >
           {link.label}
@@ -158,7 +210,9 @@ const Navbar = () => {
       return (
         <motion.button
           onClick={onLogout}
-          className={`px-4 py-2 bg-red-600/80 rounded-lg text-sm font-medium hover:bg-red-700 transition ${isMobile ? 'w-full text-right' : ''}`}
+          className={`px-4 py-2 bg-red-600/80 rounded-lg text-sm font-medium hover:bg-red-700 transition ${
+            isMobile ? 'w-full text-right' : ''
+          }`}
           variants={navItemVariants}
           whileHover="hover"
           whileTap="tap"
@@ -167,14 +221,19 @@ const Navbar = () => {
         </motion.button>
       );
     }
+
     return (
       <motion.div
-        className={`px-4 py-2 bg-green-600/80 rounded-lg text-sm font-medium hover:bg-green-700 transition ${isMobile ? 'w-full text-right' : ''}`}
+        className={`px-4 py-2 bg-green-600/80 rounded-lg text-sm font-medium hover:bg-green-700 transition ${
+          isMobile ? 'w-full text-right' : ''
+        }`}
         variants={navItemVariants}
         whileHover="hover"
         whileTap="tap"
       >
-        <Link to="/login" onClick={handleLinkClick}>تسجيل الدخول</Link>
+        <Link to="/login" onClick={handleLinkClick}>
+          تسجيل الدخول
+        </Link>
       </motion.div>
     );
   }
@@ -183,22 +242,32 @@ const Navbar = () => {
 // === مكون الرابط ===
 const NavLink = ({ to, currentPath, children, onClick, color = 'blue' }) => {
   const isActive = currentPath === to;
+
   const activeBg =
-    color === 'green' ? 'bg-green-600/30' :
-    color === 'red' ? 'bg-red-600/30' :
-    color === 'yellow' ? 'bg-yellow-600/30' :
-    'bg-blue-600/30';
+    color === 'green'
+      ? 'bg-green-600/30'
+      : color === 'red'
+      ? 'bg-red-600/30'
+      : color === 'yellow'
+      ? 'bg-yellow-600/30'
+      : 'bg-blue-600/30';
+
   const hoverBg =
-    color === 'green' ? 'hover:bg-green-600/20' :
-    color === 'red' ? 'hover:bg-red-600/20' :
-    color === 'yellow' ? 'hover:bg-yellow-600/20' :
-    'hover:bg-blue-600/20';
+    color === 'green'
+      ? 'hover:bg-green-600/20'
+      : color === 'red'
+      ? 'hover:bg-red-600/20'
+      : color === 'yellow'
+      ? 'hover:bg-yellow-600/20'
+      : 'hover:bg-blue-600/20';
 
   return (
     <Link
       to={to}
       onClick={onClick}
-      className={`block px-4 py-2 rounded-lg text-sm font-medium transition ${isActive ? activeBg : hoverBg} ${isActive ? 'ring-2 ring-white/50' : ''}`}
+      className={`block px-4 py-2 rounded-lg text-sm font-medium transition ${
+        isActive ? activeBg : hoverBg
+      } ${isActive ? 'ring-2 ring-white/50' : ''}`}
     >
       {children}
     </Link>

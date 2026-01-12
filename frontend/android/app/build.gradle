@@ -17,8 +17,8 @@ android {
         targetSdkVersion rootProject.ext.targetSdkVersion
         // ←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←
         // غيّر دول لكل تحديث جديد
-        versionCode 4 // زود +1 عن الإصدار المرفوع حاليًا
-        versionName "1.3" // الاسم اللي هيظهر للمستخدمين
+        versionCode 7 // زود +1 عن الإصدار المرفوع حاليًا
+        versionName "1.6" // الاسم اللي هيظهر للمستخدمين
         // ←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←←
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {

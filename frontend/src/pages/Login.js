@@ -28,10 +28,11 @@ const Login = () => {
   const [isRegistering, setIsRegistering] = useState(false);
   const [savedAccounts, setSavedAccounts] = useState([]);
   const [showDropdown, setShowDropdown] = useState(false);
+
   const navigate = useNavigate();
   const dropdownRef = useRef(null);
 
-  // دالة عامة للقراءة (تجرب Preferences أولاً، ثم localStorage)
+  // دالة عامة للقراءة (Preferences أولاً → localStorage ثانياً)
   const getStorageItem = async (key) => {
     try {
       const { value } = await Preferences.get({ key });
@@ -42,7 +43,7 @@ const Login = () => {
     return localStorage.getItem(key);
   };
 
-  // دالة عامة للكتابة (تكتب في الاثنين)
+  // دالة عامة للكتابة (في Preferences + localStorage)
   const setStorageItem = async (key, value) => {
     try {
       await Preferences.set({ key, value });
@@ -52,7 +53,7 @@ const Login = () => {
     localStorage.setItem(key, value);
   };
 
-  // دالة عامة للحذف (تحذف من الاثنين)
+  // دالة عامة للحذف
   const removeStorageItem = async (key) => {
     try {
       await Preferences.remove({ key });
@@ -62,7 +63,7 @@ const Login = () => {
     localStorage.removeItem(key);
   };
 
-  // تحميل الحسابات المحفوظة (من Preferences أو localStorage)
+  // تحميل الحسابات المحفوظة عند بدء التشغيل
   useEffect(() => {
     const loadSavedData = async () => {
       try {
@@ -95,7 +96,7 @@ const Login = () => {
     }
   }, []);
 
-  // حفظ حساب جديد (يكتب في الاثنين: Preferences + localStorage)
+  // حفظ حساب جديد بعد تسجيل دخول ناجح
   const saveAccount = useCallback(async (emailOrPhone, password) => {
     if (!emailOrPhone.trim() || !password) return;
 
@@ -116,7 +117,7 @@ const Login = () => {
     }
   }, []);
 
-  // اختيار حساب محفوظ
+  // اختيار حساب من القائمة المحفوظة
   const selectSaved = async (account) => {
     setForm({
       emailOrPhone: account.emailOrPhone,
@@ -147,7 +148,7 @@ const Login = () => {
     }
   };
 
-  // إغلاق الـ dropdown عند الكبس بره
+  // إغلاق الـ dropdown عند الكبس خارجها
   useEffect(() => {
     const handleClickOutside = (e) => {
       if (dropdownRef.current && !dropdownRef.current.contains(e.target)) {
@@ -168,11 +169,12 @@ const Login = () => {
     };
   }, []);
 
-  // تسجيل الدخول
+  // تسجيل الدخول مع حفظ الـ token في Preferences + localStorage
   const handleLogin = async (e) => {
     e.preventDefault();
     setError('');
     setLoading(true);
+
     try {
       const payload = /^\d{11}$/.test(form.emailOrPhone)
         ? { phone: form.emailOrPhone, password: form.password }
@@ -180,19 +182,37 @@ const Login = () => {
 
       const res = await axios.post(`${API_URL}/api/auth/login`, payload);
 
-      localStorage.setItem('token', res.data.token);
-      localStorage.setItem('role', res.data.role);
-      localStorage.setItem('userId', res.data.userId);
+      const { token, role, userId } = res.data;
+
+      // حفظ الـ token والبيانات في Preferences (موبايل) + localStorage (ويب)
+      try {
+        await Preferences.set({ key: 'token', value: token });
+        await Preferences.set({ key: 'role', value: role });
+        await Preferences.set({ key: 'userId', value: userId.toString() });
+      } catch (err) {
+        console.warn('Preferences not available:', err);
+      }
+
+      // احتياطيًا للويب
+      localStorage.setItem('token', token);
+      localStorage.setItem('role', role);
+      localStorage.setItem('userId', userId);
+
+      // إشعار التغيير في حالة التوثيق (لـ App.js)
       window.dispatchEvent(new Event('authChange'));
 
-      // حفظ الحساب في الاثنين
+      // حفظ بيانات الحساب للـ autocomplete
       await saveAccount(form.emailOrPhone, form.password);
 
+      // التوجيه حسب الدور
       setTimeout(() => {
-        const role = res.data.role;
-        if (role === 'admin') navigate('/admin');
-        else if (role === 'vendor') navigate('/vendor');
-        else navigate('/');
+        if (role === 'admin') {
+          navigate('/admin');
+        } else if (role === 'vendor') {
+          navigate('/vendor');
+        } else {
+          navigate('/');
+        }
       }, 200);
     } catch (err) {
       setError(err.response?.data?.message || 'بيانات غير صحيحة');
@@ -201,18 +221,20 @@ const Login = () => {
     }
   };
 
-  // التسجيل
+  // التسجيل (عميل جديد بانتظار الموافقة)
   const handleRegister = async (e) => {
     e.preventDefault();
     setError('');
     setSuccess('');
     setLoading(true);
+
     try {
       await axios.post(`${API_URL}/api/auth/register-customer-public`, {
         name: registerForm.name,
         phone: registerForm.phone,
         password: registerForm.password,
       });
+
       setSuccess('تم إرسال طلب التسجيل بنجاح! بانتظار الموافقة');
       setRegisterForm({ name: '', phone: '', password: '' });
       setTimeout(() => setIsRegistering(false), 2000);
@@ -291,14 +313,21 @@ const Login = () => {
               </div>
 
               {error && (
-                <motion.div className="bg-red-500/20 border border-red-500/50 text-red-300 p-3 rounded-xl mb-4 text-center text-sm"
-                  initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
+                <motion.div
+                  className="bg-red-500/20 border border-red-500/50 text-red-300 p-3 rounded-xl mb-4 text-center text-sm"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                >
                   {error}
                 </motion.div>
               )}
+
               {success && (
-                <motion.div className="bg-green-500/20 border border-green-500/50 text-green-300 p-3 rounded-xl mb-4 text-center text-sm"
-                  initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
+                <motion.div
+                  className="bg-green-500/20 border border-green-500/50 text-green-300 p-3 rounded-xl mb-4 text-center text-sm"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                >
                   {success}
                 </motion.div>
               )}
@@ -319,6 +348,7 @@ const Login = () => {
                       required
                       autoComplete="username"
                     />
+
                     <AnimatePresence>
                       {showDropdown && savedAccounts.length > 0 && (
                         <motion.div
@@ -378,16 +408,42 @@ const Login = () => {
                 <form onSubmit={handleRegister} className="space-y-5">
                   <div>
                     <label className="block text-white/80 text-sm mb-2 text-right font-medium">الاسم الكامل</label>
-                    <input type="text" value={registerForm.name} onChange={e => setRegisterForm(prev => ({ ...prev, name: e.target.value }))} className="w-full p-4 bg-[#3a3b3c]/70 border border-gray-600 rounded-xl text-white placeholder-gray-400" placeholder="أحمد محمد" required />
+                    <input
+                      type="text"
+                      value={registerForm.name}
+                      onChange={e => setRegisterForm(prev => ({ ...prev, name: e.target.value }))}
+                      className="w-full p-4 bg-[#3a3b3c]/70 border border-gray-600 rounded-xl text-white placeholder-gray-400"
+                      placeholder="أحمد محمد"
+                      required
+                    />
                   </div>
+
                   <div>
                     <label className="block text-white/80 text-sm mb-2 text-right font-medium">رقم الهاتف</label>
-                    <input type="text" value={registerForm.phone} onChange={e => setRegisterForm(prev => ({ ...prev, phone: e.target.value.replace(/\D/g, '').slice(0,11) }))} className="w-full p-4 bg-[#3a3b3c]/70 border border-gray-600 rounded-xl text-white" placeholder="01xxxxxxxxx" required maxLength="11" />
+                    <input
+                      type="text"
+                      value={registerForm.phone}
+                      onChange={e => setRegisterForm(prev => ({ ...prev, phone: e.target.value.replace(/\D/g, '').slice(0, 11) }))}
+                      className="w-full p-4 bg-[#3a3b3c]/70 border border-gray-600 rounded-xl text-white"
+                      placeholder="01xxxxxxxxx"
+                      required
+                      maxLength="11"
+                    />
                   </div>
+
                   <div>
                     <label className="block text-white/80 text-sm mb-2 text-right font-medium">كلمة المرور</label>
-                    <input type="password" value={registerForm.password} onChange={e => setRegisterForm(prev => ({ ...prev, password: e.target.value }))} className="w-full p-4 bg-[#3a3b3c]/70 border border-gray-600 rounded-xl text-white" placeholder="••••••••" required minLength="6" />
+                    <input
+                      type="password"
+                      value={registerForm.password}
+                      onChange={e => setRegisterForm(prev => ({ ...prev, password: e.target.value }))}
+                      className="w-full p-4 bg-[#3a3b3c]/70 border border-gray-600 rounded-xl text-white"
+                      placeholder="••••••••"
+                      required
+                      minLength="6"
+                    />
                   </div>
+
                   <button
                     type="submit"
                     disabled={loading}

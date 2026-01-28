@@ -1,4 +1,3 @@
-// frontend/src/components/Navbar.js
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -11,20 +10,19 @@ const Navbar = () => {
   const location = useLocation();
   const navigate = useNavigate();
 
-  // تحديث حالة المستخدم بناءً على localStorage + Preferences
   useEffect(() => {
     const updateUser = async () => {
       let token = localStorage.getItem('token');
       let userRole = localStorage.getItem('role');
+      token = token ? token.trim() : '';
+      userRole = userRole ? userRole.trim() : '';
 
-      // لو مفيش في localStorage، جرب Preferences (مهم للموبايل بعد restart)
-      if (!token && Capacitor.isNativePlatform()) {
+      if ((!token || !userRole) && Capacitor.isNativePlatform()) {
         try {
           const { value: t } = await Preferences.get({ key: 'token' });
           const { value: r } = await Preferences.get({ key: 'role' });
-          token = t;
-          userRole = r || null;
-
+          token = t ? t.trim() : '';
+          userRole = r ? r.trim() : '';
           if (token) {
             localStorage.setItem('token', token);
             localStorage.setItem('role', userRole || '');
@@ -43,10 +41,9 @@ const Navbar = () => {
 
     updateUser();
 
-    // استمع لكل الأحداث الممكنة
     window.addEventListener('storage', updateUser);
     window.addEventListener('authChange', updateUser);
-    window.addEventListener('focus', updateUser); // مهم جدًا لما ترجع للتطبيق
+    window.addEventListener('focus', updateUser);
 
     return () => {
       window.removeEventListener('storage', updateUser);
@@ -55,20 +52,16 @@ const Navbar = () => {
     };
   }, []);
 
-  // === تسجيل الخروج المحسن ===
   const handleLogout = async () => {
-    // مسح localStorage
     localStorage.removeItem('token');
     localStorage.removeItem('role');
     localStorage.removeItem('userId');
 
-    // مسح Preferences (الأهم في Capacitor عشان ما يرجعش التوثيق)
     if (Capacitor.isNativePlatform()) {
       try {
         await Preferences.remove({ key: 'token' });
         await Preferences.remove({ key: 'role' });
         await Preferences.remove({ key: 'userId' });
-        console.log('✅ Preferences cleared on logout');
       } catch (e) {
         console.warn('Failed to clear Preferences on logout:', e);
       }
@@ -76,28 +69,20 @@ const Navbar = () => {
 
     setUser(null);
     setIsMobileMenuOpen(false);
-
-    // إشعار التغيير لكل المكونات
     window.dispatchEvent(new Event('authChange'));
     window.dispatchEvent(new Event('storage'));
-
-    // التوجيه الفوري لصفحة اللوجين
     navigate('/login', { replace: true });
   };
 
   const handleLinkClick = () => setIsMobileMenuOpen(false);
   const toggleMobileMenu = () => setIsMobileMenuOpen(prev => !prev);
 
-  // أنيميشن خفيفة
   const navItemVariants = {
     hover: { scale: 1.03, transition: { duration: 0.2 } },
     tap: { scale: 0.98, transition: { duration: 0.1 } },
   };
 
-  // === حماية أساسية: لو مفيش token خالص، الناف بار كله مش هيترندر ===
-  if (!localStorage.getItem('token')) {
-    return null;
-  }
+  if (!localStorage.getItem('token')) return null;
 
   return (
     <motion.nav
@@ -107,7 +92,6 @@ const Navbar = () => {
       transition={{ duration: 0.4 }}
     >
       <div className="max-w-7xl mx-auto flex justify-between items-center">
-        {/* === اللوجو + النص === */}
         <Link to="/" onClick={handleLinkClick} className="flex items-center gap-3">
           <motion.div whileHover={{ scale: 1.08 }} whileTap={{ scale: 0.95 }}>
             <img
@@ -116,12 +100,9 @@ const Navbar = () => {
               className="w-14 h-14 sm:w-16 sm:h-16 object-contain"
             />
           </motion.div>
-          <span className="text-xl sm:text-2xl font-bold text-white">
-            Shoes Net
-          </span>
+          <span className="text-xl sm:text-2xl font-bold text-white">Shoes Net</span>
         </Link>
 
-        {/* زر الموبايل */}
         <button
           className="md:hidden p-2 rounded-lg hover:bg-[#242526] transition"
           onClick={toggleMobileMenu}
@@ -137,14 +118,12 @@ const Navbar = () => {
           </svg>
         </button>
 
-        {/* القائمة على الشاشات الكبيرة */}
         <div className="hidden md:flex items-center gap-4">
           {renderNavLinks(handleLinkClick)}
           {renderAuthButton(handleLogout)}
         </div>
       </div>
 
-      {/* القائمة على الموبايل - أنيميشن خفيف وسريع جدًا */}
       <AnimatePresence>
         {isMobileMenuOpen && (
           <motion.div
@@ -152,11 +131,7 @@ const Navbar = () => {
             initial={{ opacity: 0, y: -10 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -10 }}
-            transition={{
-              duration: 0.18,
-              ease: "easeOut",
-              staggerChildren: 0.04,
-            }}
+            transition={{ duration: 0.18, ease: "easeOut", staggerChildren: 0.04 }}
             style={{ willChange: 'transform, opacity' }}
           >
             {renderNavLinks(handleLinkClick)}
@@ -167,23 +142,42 @@ const Navbar = () => {
     </motion.nav>
   );
 
-  // === الروابط ===
   function renderNavLinks(onClick) {
-    const links = [
+    const commonLinks = [
       { to: "/", label: "الرئيسية" },
       { to: "/vendors", label: "التجار" },
-      ...(user ? [{ to: "/orders", label: "الطلبات" }] : []),
-      ...(user?.role === 'vendor' ? [{ to: "/vendor", label: "لوحة التاجر" }] : []),
-      ...(user?.role === 'admin'
-        ? [
-            { to: "/admin", label: "لوحة الأدمن" },
-            { to: "/create-vendor", label: "إضافة تاجر", color: "green" },
-            { to: "/create-customer", label: "إضافة عميل", color: "green" },
-            { to: "/block-customer", label: "حظر عميل", color: "red" },
-            { to: "/admin/pending-customers", label: "طلبات التسجيل", color: "yellow" },
-          ]
-        : []),
     ];
+
+    const customerLinks = [
+      { to: "/orders", label: "الطلبات" },
+      { to: "/chats", label: "المحادثات" },
+      { to: "/profile/edit", label: "تعديل الملف الشخصي", color: "blue" },
+    ];
+
+    const vendorLinks = [
+      { to: "/orders", label: "الطلبات" },
+      { to: "/chats", label: "المحادثات" },
+      { to: "/vendor", label: "لوحة التاجر" },
+      { to: "/profile/edit", label: "تعديل الملف الشخصي", color: "blue" },
+    ];
+
+    const adminLinks = [
+      { to: "/admin", label: "لوحة الأدمن" },
+      { to: "/orders", label: "جميع الطلبات" },
+      { to: "/chats", label: "المحادثات" },
+      { to: "/create-vendor", label: "إضافة تاجر", color: "green" },
+      { to: "/create-customer", label: "إضافة عميل", color: "green" },
+      { to: "/admin/pending-customers", label: "طلبات التسجيل", color: "yellow" },
+      // تم حذف: تعديل الملف الشخصي + حظر العميل للأدمن فقط
+    ];
+
+    let links = [...commonLinks];
+
+    if (user) {
+      if (user.role === 'customer') links = [...links, ...customerLinks];
+      else if (user.role === 'vendor') links = [...links, ...vendorLinks];
+      else if (user.role === 'admin') links = [...links, ...adminLinks];
+    }
 
     return links.map((link, index) => (
       <motion.div
@@ -204,15 +198,12 @@ const Navbar = () => {
     ));
   }
 
-  // === زر تسجيل الدخول/الخروج ===
   function renderAuthButton(onLogout, isMobile = false) {
     if (user) {
       return (
         <motion.button
           onClick={onLogout}
-          className={`px-4 py-2 bg-red-600/80 rounded-lg text-sm font-medium hover:bg-red-700 transition ${
-            isMobile ? 'w-full text-right' : ''
-          }`}
+          className={`px-4 py-2 bg-red-600/80 rounded-lg text-sm font-medium hover:bg-red-700 transition ${isMobile ? 'w-full text-right' : ''}`}
           variants={navItemVariants}
           whileHover="hover"
           whileTap="tap"
@@ -224,9 +215,7 @@ const Navbar = () => {
 
     return (
       <motion.div
-        className={`px-4 py-2 bg-green-600/80 rounded-lg text-sm font-medium hover:bg-green-700 transition ${
-          isMobile ? 'w-full text-right' : ''
-        }`}
+        className={`px-4 py-2 bg-green-600/80 rounded-lg text-sm font-medium hover:bg-green-700 transition ${isMobile ? 'w-full text-right' : ''}`}
         variants={navItemVariants}
         whileHover="hover"
         whileTap="tap"
@@ -239,10 +228,8 @@ const Navbar = () => {
   }
 };
 
-// === مكون الرابط ===
 const NavLink = ({ to, currentPath, children, onClick, color = 'blue' }) => {
   const isActive = currentPath === to;
-
   const activeBg =
     color === 'green'
       ? 'bg-green-600/30'

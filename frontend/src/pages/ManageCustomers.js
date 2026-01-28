@@ -29,7 +29,7 @@ const ManageCustomers = () => {
   const fetchCustomers = async () => {
     try {
       const token = localStorage.getItem('token');
-      const res = await axios.get(`${process.env.REACT_APP_API_URL}/api/auth/customers`, {
+      const res = await axios.get(`${process.env.REACT_APP_API_URL}/api/auth/admin/customers`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       setCustomers(res.data);
@@ -108,6 +108,29 @@ const ManageCustomers = () => {
     }
   };
 
+  // حذف عميل (جديد)
+  const handleDelete = async (id) => {
+    if (!window.confirm('هل أنت متأكد من حذف هذا العميل؟ لا يمكن التراجع عن هذا الإجراء')) {
+      return;
+    }
+
+    try {
+      const token = localStorage.getItem('token');
+      const customer = customers.find(c => c._id === id);
+
+      await axios.post(
+        `${process.env.REACT_APP_API_URL}/auth/delete-customer`,
+        { phone: customer.phone },
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+
+      fetchCustomers();
+      showToast('تم حذف العميل بنجاح', 'success');
+    } catch (err) {
+      showToast(err.response?.data?.message || 'فشل حذف العميل', 'error');
+    }
+  };
+
   // Toast
   const showToast = (message, type) => {
     setToast({ show: true, message, type });
@@ -128,7 +151,7 @@ const ManageCustomers = () => {
           <h1 className="text-3xl md:text-4xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-red-400 to-red-600">
             إدارة العملاء
           </h1>
-          <p className="text-red-300 mt-2 text-lg">تعديل · حظر · إلغاء</p>
+          <p className="text-red-300 mt-2 text-lg">تعديل · حظر · إلغاء · حذف</p>
         </div>
 
         {/* Toast */}
@@ -227,6 +250,7 @@ const ManageCustomers = () => {
                       >
                         تعديل
                       </button>
+
                       {customer.isBlocked ? (
                         <button
                           onClick={() => handleUnblock(customer._id)}
@@ -242,6 +266,14 @@ const ManageCustomers = () => {
                           حظر
                         </button>
                       )}
+
+                      {/* زر الحذف الجديد */}
+                      <button
+                        onClick={() => handleDelete(customer._id)}
+                        className="flex-1 py-2 bg-gradient-to-r from-red-800 to-red-900 rounded-xl text-sm font-medium hover:from-red-900 hover:to-red-950 transition-all"
+                      >
+                        حذف
+                      </button>
                     </div>
                   </>
                 )}

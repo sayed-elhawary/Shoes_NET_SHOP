@@ -1,0 +1,553 @@
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import axios from 'axios';
+import { useNavigate } from 'react-router-dom';
+import { useSocket } from '../App';
+
+const API_BASE_URL = (process.env.REACT_APP_API_URL || 'https://shoesnet.online').trim();
+
+const Chats = () => {
+  const socketContext = useSocket() || {};
+  const { socket, isConnected } = socketContext;
+  const [otherUsers, setOtherUsers] = useState([]);
+  const [conversations, setConversations] = useState([]);
+  const [openWindows, setOpenWindows] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+  const [userRole, setUserRole] = useState(null);
+  const [userId, setUserId] = useState(null);
+  const [currentUser, setCurrentUser] = useState(null);
+  const [searchConv, setSearchConv] = useState('');
+  const [searchUsers, setSearchUsers] = useState('');
+  const [totalUnread, setTotalUnread] = useState(0);
+  const [chatHeadPositions, setChatHeadPositions] = useState({});
+  const [draggingId, setDraggingId] = useState(null);
+  const [dragOffset, setDragOffset] = useState({ x: 0, y: 0 });
+  const [showSidebar, setShowSidebar] = useState(false);
+  const [isMobile, setIsMobile] = useState(window.innerWidth < 768);
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
+  const navigate = useNavigate();
+
+  // تحديث isMobile
+  useEffect(() => {
+    const handleResize = () => setIsMobile(window.innerWidth < 768);
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
+
+  // كشف ارتفاع الكيبورد
+  useEffect(() => {
+    if (!isMobile) return;
+    const updateKeyboardHeight = () => {
+      const viewport = window.visualViewport;
+      if (viewport) {
+        const diff = window.innerHeight - viewport.height;
+        setKeyboardHeight(diff > 50 ? diff : 0); // فقط إذا كان الفرق كبيرًا
+      }
+    };
+    const viewport = window.visualViewport;
+    if (viewport) {
+      viewport.addEventListener('resize', updateKeyboardHeight);
+      return () => viewport.removeEventListener('resize', updateKeyboardHeight);
+    }
+  }, [isMobile]);
+
+  // جلب البيانات الأساسية
+  useEffect(() => {
+    const token = localStorage.getItem('token');
+    if (!token) return navigate('/login');
+    try {
+      const payload = JSON.parse(atob(token.split('.')[1]));
+      setUserRole(payload.role || 'customer');
+      setUserId(payload.id || payload._id || payload.userId);
+    } catch (e) {
+      console.error('Failed to decode token', e);
+      setUserRole('customer');
+    }
+  }, [navigate]);
+
+  useEffect(() => {
+    const fetchCurrentUser = async () => {
+      try {
+        const res = await axios.get(`${API_BASE_URL}/api/profile`, {
+          headers: { Authorization: `Bearer ${localStorage.getItem('token')}` },
+        });
+        setCurrentUser(res.data);
+      } catch (err) {
+        console.error('Failed to fetch current user:', err);
+      }
+    };
+    if (userId && userRole) fetchCurrentUser();
+  }, [userId, userRole]);
+
+  useEffect(() => {
+    if (!userRole) return;
+    const fetchData = async () => {
+      try {
+        setLoading(true);
+        const convsRes = await axios.get(`${API_BASE_URL}/api/conversations`, {
+          headers: { Authorization: `Bearer ${localStorage.getItem('token')}` },
+        });
+        const convs = convsRes.data || [];
+        setConversations(convs);
+        const initialTotal = convs.reduce((sum, conv) => sum + (conv.unreadCount || 0), 0);
+        setTotalUnread(initialTotal);
+
+        if (userRole === 'customer') {
+          const vendorsRes = await axios.get(`${API_BASE_URL}/api/vendors`);
+          setOtherUsers(vendorsRes.data || []);
+        } else {
+          const customersRes = await axios.get(`${API_BASE_URL}/api/customers`);
+          setOtherUsers(customersRes.data || []);
+        }
+      } catch (err) {
+        setError(err.response?.data?.message || 'حدث خطأ');
+      } finally {
+        setLoading(false);
+      }
+    };
+    fetchData();
+  }, [userRole]);
+
+  // Socket listeners
+  useEffect(() => {
+    if (!socket || !isConnected) return;
+    const handleUnread = ({ convId, unreadCount }) => {
+      setConversations(prev =>
+        prev.map(c => c._id === convId ? { ...c, unreadCount } : c)
+      );
+    };
+    socket.on('unreadConvUpdate', handleUnread);
+    return () => socket.off('unreadConvUpdate', handleUnread);
+  }, [socket, isConnected]);
+
+  // تحديث مواقع chat heads
+  useEffect(() => {
+    const updatePositions = () => {
+      setChatHeadPositions(prev => {
+        const newPositions = { ...prev };
+        const active = conversations.filter(
+          c => c.unreadCount > 0 || openWindows.some(w => w.id === c._id && w.minimized)
+        );
+        active.forEach((conv, i) => {
+          if (!newPositions[conv._id]) {
+            newPositions[conv._id] = {
+              x: window.innerWidth - 60,
+              y: window.innerHeight - 100 - i * 70,
+            };
+          }
+        });
+        return newPositions;
+      });
+    };
+    updatePositions();
+    window.addEventListener('resize', updatePositions);
+    return () => window.removeEventListener('resize', updatePositions);
+  }, [conversations, openWindows]);
+
+  const openChat = (conv) => {
+    const exists = openWindows.find(w => w.id === conv._id);
+    if (exists) {
+      if (exists.minimized) {
+        setOpenWindows(prev =>
+          prev.map(w => w.id === conv._id ? { ...w, minimized: false } : w)
+        );
+      }
+    } else {
+      setOpenWindows(prev => [...prev, { id: conv._id, conv, minimized: false }]);
+    }
+    if (conv.unreadCount > 0) markAsRead(conv._id);
+  };
+
+  const startChat = async (otherUserId) => {
+    try {
+      const res = await axios.post(`${API_BASE_URL}/api/conversations/${otherUserId}`, {}, {
+        headers: { Authorization: `Bearer ${localStorage.getItem('token')}` },
+      });
+      const newConv = res.data;
+      setConversations(prev => prev.some(c => c._id === newConv._id) ? prev : [newConv, ...prev]);
+      openChat(newConv);
+    } catch (err) {
+      setError('فشل في بدء المحادثة');
+    }
+  };
+
+  const markAsRead = async (convId) => {
+    try {
+      await axios.post(`${API_BASE_URL}/api/conversations/${convId}/markRead`, {}, {
+        headers: { Authorization: `Bearer ${localStorage.getItem('token')}` },
+      });
+      setConversations(prev =>
+        prev.map(c => c._id === convId ? { ...c, unreadCount: 0 } : c)
+      );
+    } catch (err) {
+      console.error('Mark read error:', err);
+    }
+  };
+
+  const getOtherPartyName = (conv) => {
+    if (!conv) return 'مستخدم';
+    const other = userRole === 'customer' ? conv.vendor : conv.customer;
+    return other?.name || 'مستخدم';
+  };
+
+  const getOtherPartyAvatar = (conv) => {
+    if (!conv) return null;
+    const other = userRole === 'customer' ? conv.vendor : conv.customer;
+    return other?.profilePicture ? `${API_BASE_URL}/Uploads/${other.profilePicture}` : null;
+  };
+
+  const getInitial = (name) => name?.[0]?.toUpperCase() || '?';
+
+  const isCustomer = userRole === 'customer';
+  const otherSideLabel = isCustomer ? 'تاجر' : 'عميل';
+
+  const filteredConversations = conversations.filter(conv => {
+    const other = userRole === 'customer' ? conv.vendor : conv.customer;
+    return !searchConv || (other?.name || '').toLowerCase().includes(searchConv.toLowerCase());
+  });
+
+  const filteredOtherUsers = otherUsers.filter(user => {
+    const term = searchUsers.toLowerCase();
+    return !term || (user.name || '').toLowerCase().includes(term) || (user.description || '').toLowerCase().includes(term);
+  });
+
+  useEffect(() => {
+    if (window.innerWidth < 768) setShowSidebar(true);
+  }, []);
+
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center min-h-screen bg-gray-100">
+        <div className="text-lg text-gray-700">جاري التحميل...</div>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="p-6 text-center text-red-500 min-h-screen bg-gray-100">
+        {error}
+        <button onClick={() => window.location.reload()} className="mt-4 px-4 py-2 bg-blue-600 text-white rounded">
+          إعادة المحاولة
+        </button>
+      </div>
+    );
+  }
+
+  const ChatWindow = ({ windowData, onMinimize, onClose }) => {
+    const { conv } = windowData;
+    const position = chatHeadPositions[conv._id] || { x: 0, y: 0 };
+    const [messages, setMessages] = useState([]);
+    const [text, setText] = useState('');
+    const [image, setImage] = useState(null);
+    const messagesRef = useRef(null);
+    const inputRef = useRef(null);
+
+    const scrollToBottom = useCallback(() => {
+      if (messagesRef.current) {
+        messagesRef.current.scrollTop = messagesRef.current.scrollHeight;
+      }
+    }, []);
+
+    useEffect(() => {
+      if (messages.length > 0) scrollToBottom();
+    }, [messages, scrollToBottom]);
+
+    // Socket listeners
+    useEffect(() => {
+      if (!socket || !isConnected) return;
+      const handleNew = (msg) => {
+        if (msg.conversationId === conv._id) {
+          setMessages(prev => [...prev, msg]);
+          if (!msg.isRead) markAsRead(conv._id);
+        }
+      };
+      socket.on('newMessage', handleNew);
+      return () => socket.off('newMessage', handleNew);
+    }, [socket, isConnected, conv._id]);
+
+    useEffect(() => {
+      socket.emit('joinConv', conv._id);
+      return () => socket.emit('leaveConv', conv._id);
+    }, [socket, conv._id]);
+
+    // Fetch messages
+    useEffect(() => {
+      const fetch = async () => {
+        try {
+          const res = await axios.get(`${API_BASE_URL}/api/conversations/${conv._id}`, {
+            headers: { Authorization: `Bearer ${localStorage.getItem('token')}` },
+          });
+          setMessages(res.data.messages || []);
+          if (res.data.unreadCount > 0) markAsRead(conv._id);
+        } catch (e) {
+          console.warn('Fetch messages failed');
+        }
+      };
+      fetch();
+    }, [conv._id]);
+
+    const sendMessage = async () => {
+      if ((!text.trim() && !image) || !userId) return;
+      const formData = new FormData();
+      if (text.trim()) formData.append('text', text.trim());
+      if (image) formData.append('image', image);
+      try {
+        const res = await axios.post(`${API_BASE_URL}/api/conversations/${conv._id}/message`, formData, {
+          headers: { 'Content-Type': 'multipart/form-data', Authorization: `Bearer ${localStorage.getItem('token')}` },
+        });
+        setMessages(res.data.messages || []);
+        setText('');
+        setImage(null);
+      } catch (err) {
+        alert('فشل الإرسال');
+      }
+    };
+
+    const otherName = getOtherPartyName(conv);
+    const avatar = getOtherPartyAvatar(conv);
+    const initial = getInitial(otherName);
+
+    return (
+      <div
+        className={`fixed z-50 flex flex-col bg-white rounded-t-3xl shadow-2xl ${
+          isMobile ? 'inset-x-0 bottom-0 w-full max-h-[90vh]' : 'w-80 h-[500px]'
+        }`}
+        style={isMobile ? {} : { left: `${position.x}px`, top: `${position.y}px` }}
+      >
+        {/* Header */}
+        <div className="bg-blue-600 text-white p-4 flex items-center gap-3">
+          {avatar ? (
+            <img src={avatar} alt={otherName} className="w-10 h-10 rounded-full object-cover" />
+          ) : (
+            <div className="w-10 h-10 rounded-full bg-blue-500 flex items-center justify-center font-bold">{initial}</div>
+          )}
+          <div className="flex-1">
+            <h3 className="font-semibold">{otherName}</h3>
+          </div>
+          {isMobile ? (
+            <button onClick={onClose} className="text-white text-xl">×</button>
+          ) : (
+            <>
+              <button onClick={onMinimize} className="text-white text-xl">−</button>
+              <button onClick={onClose} className="text-white text-xl">×</button>
+            </>
+          )}
+        </div>
+
+        {/* Messages */}
+        <div
+          ref={messagesRef}
+          className="flex-1 overflow-y-auto p-4 bg-gray-100"
+          style={{ paddingBottom: isMobile ? `${keyboardHeight + 70}px` : '0' }}
+        >
+          {messages.map((msg, idx) => {
+            const isMe = (isCustomer && msg.from === 'customer') || (!isCustomer && msg.from === 'vendor');
+            return (
+              <div key={idx} className={`flex mb-3 ${isMe ? 'justify-end' : 'justify-start'}`}>
+                <div
+                  className={`max-w-xs px-4 py-2 rounded-3xl ${
+                    isMe ? 'bg-blue-500 text-white rounded-tr-none' : 'bg-gray-300 text-gray-800 rounded-tl-none'
+                  }`}
+                >
+                  {msg.text}
+                  {msg.image && (
+                    <img
+                      src={`${API_BASE_URL}/Uploads/${msg.image}`}
+                      alt=""
+                      className="mt-2 max-w-full rounded-lg"
+                    />
+                  )}
+                  <div className={`text-xs mt-1 ${isMe ? 'text-blue-100' : 'text-gray-600'} text-left`}>
+                    {new Date(msg.timestamp).toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' })}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Input */}
+        <div className={`p-3 bg-white border-t ${isMobile ? 'fixed bottom-0 inset-x-0' : 'relative'}`}>
+          <div className="flex items-center gap-2">
+            <input
+              ref={inputRef}
+              type="text"
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              placeholder="اكتب رسالة..."
+              className="flex-1 border border-gray-300 rounded-full px-4 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              onKeyPress={(e) => e.key === 'Enter' && !e.shiftKey && (e.preventDefault(), sendMessage())}
+            />
+            <button
+              onClick={sendMessage}
+              disabled={!text.trim() && !image}
+              className="bg-blue-600 text-white rounded-full w-10 h-10 flex items-center justify-center disabled:opacity-50"
+            >
+              ↵
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div className="min-h-screen bg-gray-100 flex flex-col md:flex-row">
+      {/* Sidebar */}
+      <div
+        className={`fixed inset-y-0 left-0 z-40 w-80 bg-white transform transition-transform duration-300 md:relative md:translate-x-0 ${
+          showSidebar ? 'translate-x-0' : '-translate-x-full'
+        }`}
+      >
+        <div className="p-4 border-b flex justify-between items-center">
+          <h2 className="text-xl font-bold text-gray-800">المحادثات</h2>
+          <button onClick={() => setShowSidebar(false)} className="md:hidden text-2xl">×</button>
+        </div>
+
+        <div className="p-4">
+          <input
+            type="text"
+            placeholder="ابحث في المحادثات..."
+            value={searchConv}
+            onChange={(e) => setSearchConv(e.target.value)}
+            className="w-full p-2 border border-gray-300 rounded-full focus:outline-none focus:ring-2 focus:ring-blue-500"
+          />
+        </div>
+
+        <div className="overflow-y-auto h-[calc(100vh-200px)]">
+          {filteredConversations.map((conv) => {
+            const name = getOtherPartyName(conv);
+            const avatar = getOtherPartyAvatar(conv);
+            const initial = getInitial(name);
+            return (
+              <div
+                key={conv._id}
+                onClick={() => openChat(conv)}
+                className="flex items-center gap-3 p-4 hover:bg-gray-100 cursor-pointer border-b"
+              >
+                {avatar ? (
+                  <img src={avatar} alt={name} className="w-12 h-12 rounded-full object-cover" />
+                ) : (
+                  <div className="w-12 h-12 rounded-full bg-blue-500 flex items-center justify-center text-white font-bold">
+                    {initial}
+                  </div>
+                )}
+                <div className="flex-1">
+                  <h3 className="font-semibold">{name}</h3>
+                </div>
+                {conv.unreadCount > 0 && (
+                  <span className="bg-red-500 text-white text-xs rounded-full w-6 h-6 flex items-center justify-center">
+                    {conv.unreadCount > 99 ? '99+' : conv.unreadCount}
+                  </span>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="p-4 border-t">
+          <h3 className="font-semibold mb-2">ابدأ محادثة جديدة</h3>
+          <input
+            type="text"
+            placeholder={`ابحث عن ${otherSideLabel}...`}
+            value={searchUsers}
+            onChange={(e) => setSearchUsers(e.target.value)}
+            className="w-full p-2 border border-gray-300 rounded-full focus:outline-none focus:ring-2 focus:ring-blue-500 mb-2"
+          />
+          <div className="max-h-32 overflow-y-auto">
+            {filteredOtherUsers.map((user) => {
+              const avatar = user.profilePicture ? `${API_BASE_URL}/Uploads/${user.profilePicture}` : null;
+              const initial = getInitial(user.name);
+              return (
+                <div
+                  key={user._id}
+                  onClick={() => startChat(user._id)}
+                  className="flex items-center gap-3 p-2 hover:bg-gray-100 cursor-pointer rounded"
+                >
+                  {avatar ? (
+                    <img src={avatar} alt={user.name} className="w-10 h-10 rounded-full object-cover" />
+                  ) : (
+                    <div className="w-10 h-10 rounded-full bg-blue-500 flex items-center justify-center text-white font-bold">
+                      {initial}
+                    </div>
+                  )}
+                  <span>{user.name}</span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      {/* Main Area */}
+      <div className="flex-1 relative">
+        {!showSidebar && isMobile && (
+          <button
+            onClick={() => setShowSidebar(true)}
+            className="fixed top-4 left-4 z-50 bg-blue-600 text-white p-3 rounded-full"
+          >
+            ☰
+          </button>
+        )}
+        <div className="flex items-center justify-center h-full text-gray-500">
+          {openWindows.length === 0 ? 'اختر محادثة لبدء الدردشة' : ''}
+        </div>
+      </div>
+
+      {/* Open Windows */}
+      {openWindows
+        .filter((w) => !w.minimized)
+        .map((w) => (
+          <ChatWindow
+            key={w.id}
+            windowData={w}
+            onMinimize={() =>
+              setOpenWindows((prev) => prev.map((win) => (win.id === w.id ? { ...win, minimized: true } : win)))
+            }
+            onClose={() => setOpenWindows((prev) => prev.filter((win) => win.id !== w.id))}
+          />
+        ))}
+
+      {/* Chat Heads (Desktop only) */}
+      {!isMobile &&
+        conversations
+          .filter((conv) => conv.unreadCount > 0 || openWindows.some((w) => w.id === conv._id && w.minimized))
+          .map((conv) => {
+            const pos = chatHeadPositions[conv._id] || { x: window.innerWidth - 60, y: window.innerHeight - 100 };
+            const avatar = getOtherPartyAvatar(conv);
+            const name = getOtherPartyName(conv);
+            const initial = getInitial(name);
+            return (
+              <div
+                key={conv._id}
+                className="fixed z-50"
+                style={{ left: `${pos.x}px`, top: `${pos.y}px` }}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  // Handle drag if needed
+                }}
+              >
+                <button
+                  onClick={() => openChat(conv)}
+                  className="relative w-14 h-14 rounded-full bg-blue-500 flex items-center justify-center text-white text-lg shadow-lg"
+                >
+                  {avatar ? (
+                    <img src={avatar} alt={name} className="w-full h-full rounded-full object-cover" />
+                  ) : (
+                    initial
+                  )}
+                  {conv.unreadCount > 0 && (
+                    <span className="absolute -top-1 -right-1 bg-red-500 text-white text-xs rounded-full w-5 h-5 flex items-center justify-center">
+                      {conv.unreadCount > 9 ? '9+' : conv.unreadCount}
+                    </span>
+                  )}
+                </button>
+              </div>
+            );
+          })}
+    </div>
+  );
+};
+
+export default Chats;

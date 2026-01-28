@@ -1,4 +1,4 @@
-// backend/routes/products.js - النسخة النهائية 2025 - بدون مجلدات تاريخ - شغالة 100%
+// backend/routes/products.js - النسخة المعدلة 2026 - مع validation + pairPrice محسوب في الـ response
 const express = require('express');
 const router = express.Router();
 const multer = require('multer');
@@ -11,7 +11,6 @@ const auth = require('../middleware/auth');
 const isAdmin = require('../middleware/isAdmin');
 const isVendor = require('../middleware/isVendor');
 const sharp = require('sharp');
-
 const FFMPEG_PATH = process.env.FFMPEG_PATH || 'ffmpeg';
 const FFPROBE_PATH = process.env.FFPROBE_PATH || 'ffprobe';
 
@@ -76,34 +75,56 @@ function compressVideoInBackground(rawPath, finalPath, productId) {
   const ffprobe = spawn(FFPROBE_PATH, ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', rawPath]);
   let duration = '';
   ffprobe.stdout.on('data', d => duration += d);
+
   ffprobe.on('close', code => {
-    if (code !== 0 || !duration.trim()) return fs.unlinkSync(rawPath);
+    if (code !== 0 || !duration.trim()) {
+      console.log(`[VIDEO PROCESSING FAILED] ffprobe error for ${path.basename(rawPath)}`);
+      return fs.unlinkSync(rawPath);
+    }
+
     const dur = parseFloat(duration);
     if (dur > 180) {
-      console.log(`[VIDEO REJECTED] طويل جدًا ${dur.toFixed(1)}s`);
+      console.log(`[VIDEO REJECTED] طويل جدًا ${dur.toFixed(1)}s - ${path.basename(finalPath)}`);
       fs.unlinkSync(rawPath);
       Product.findByIdAndUpdate(productId, { $pull: { videos: path.basename(finalPath) } }).exec();
       return;
     }
+
     const optimized = finalPath.replace('.mp4', '.opt.mp4');
     const ffmpeg = spawn(FFMPEG_PATH, [
       '-i', rawPath, '-c:v', 'libx264', '-preset', 'medium', '-crf', '30',
       '-maxrate', '1000k', '-bufsize', '2000k', '-vf', 'scale=720:-2',
       '-c:a', 'aac', '-b:a', '64k', '-movflags', '+faststart', '-y', optimized
     ]);
+
     ffmpeg.unref();
+
     ffmpeg.on('close', code => {
       if (code === 0 && fs.existsSync(optimized)) {
         fs.unlinkSync(rawPath);
         fs.renameSync(optimized, finalPath);
-        console.log(`[VIDEO READY] ${path.basename(finalPath)}`);
+        console.log(`[VIDEO READY] ${path.basename(finalPath)} - duration: ${dur.toFixed(1)}s`);
+      } else {
+        console.log(`[VIDEO COMPRESSION FAILED] code ${code} for ${path.basename(finalPath)}`);
       }
     });
   });
 }
 
-// ======================= الروتات كاملة =======================
+// دالة مساعدة لإضافة pairPrice محسوب
+function enhanceProductResponse(product) {
+  const plain = product.toObject ? product.toObject() : product;
+  const pairPrice = plain.quantityPerCarton > 0 
+    ? Number((plain.price / plain.quantityPerCarton).toFixed(2)) 
+    : 0;
 
+  return {
+    ...plain,
+    pairPrice
+  };
+}
+
+// ======================= الروتات كاملة =======================
 router.post('/', auth, isVendor, upload.array('files', 10), async (req, res) => {
   let productId;
   try {
@@ -112,10 +133,28 @@ router.post('/', auth, isVendor, upload.array('files', 10), async (req, res) => 
 
     const { name, type, price, quantityPerCarton, manufacturer, description } = req.body;
 
+    // ──── Validation إضافي ────
+    if (!quantityPerCarton || isNaN(quantityPerCarton) || Number(quantityPerCarton) < 1 || !Number.isInteger(Number(quantityPerCarton))) {
+      return res.status(400).json({ message: 'عدد الأجواز في الكرتونة لازم يكون رقم صحيح موجب ≥ 1' });
+    }
+    if (!price || isNaN(price) || Number(price) <= 0) {
+      return res.status(400).json({ message: 'السعر لازم يكون رقم موجب أكبر من صفر' });
+    }
+    // ────────────────────────
+
     const tempProduct = new Product({
-      name, type, price: Number(price), quantityPerCarton: Number(quantityPerCarton),
-      manufacturer, description, images: [], videos: [], vendor: req.user.id, approved: false
+      name,
+      type,
+      price: Number(price),
+      quantityPerCarton: Number(quantityPerCarton),
+      manufacturer,
+      description,
+      images: [],
+      videos: [],
+      vendor: req.user.id,
+      approved: false
     });
+
     await tempProduct.save();
     productId = tempProduct._id;
 
@@ -148,11 +187,13 @@ router.post('/', auth, isVendor, upload.array('files', 10), async (req, res) => 
     const product = await Product.findByIdAndUpdate(productId, { images, videos }, { new: true })
       .populate('vendor', 'name');
 
+    const enhanced = enhanceProductResponse(product);
+
     const io = req.app.get('io');
-    if (io) io.to('admin_notifications').emit('newPendingProduct', product);
+    if (io) io.to('admin_notifications').emit('newPendingProduct', enhanced);
 
     res.status(201).json({
-      ...product.toObject(),
+      ...enhanced,
       message: 'تم الرفع بنجاح! الصور والفيديوهات تُعالج في الخلفية'
     });
   } catch (err) {
@@ -167,6 +208,15 @@ router.put('/:id', auth, isVendor, upload.array('files', 10), async (req, res) =
   try {
     const product = await Product.findOne({ _id: req.params.id, vendor: req.user.id });
     if (!product) return res.status(404).json({ message: 'المنتج غير موجود' });
+
+    // Validation إضافي لو فيه price أو quantityPerCarton جديد
+    if (req.body.price !== undefined && (isNaN(req.body.price) || Number(req.body.price) <= 0)) {
+      return res.status(400).json({ message: 'السعر لازم يكون رقم موجب أكبر من صفر' });
+    }
+    if (req.body.quantityPerCarton !== undefined && 
+        (isNaN(req.body.quantityPerCarton) || Number(req.body.quantityPerCarton) < 1 || !Number.isInteger(Number(req.body.quantityPerCarton)))) {
+      return res.status(400).json({ message: 'عدد الأجواز في الكرتونة لازم يكون رقم صحيح موجب ≥ 1' });
+    }
 
     let images = product.images;
     let videos = product.videos;
@@ -212,39 +262,59 @@ router.put('/:id', auth, isVendor, upload.array('files', 10), async (req, res) =
     const updated = await Product.findByIdAndUpdate(
       req.params.id,
       { ...req.body, images, videos },
-      { new: true }
+      { new: true, runValidators: true }
     ).populate('vendor', 'name');
 
-    const io = req.app.get('io');
-    if (io) io.to('public_products').emit('productUpdated', updated);
+    const enhanced = enhanceProductResponse(updated);
 
-    res.json(updated);
+    const io = req.app.get('io');
+    if (io) io.to('public_products').emit('productUpdated', enhanced);
+
+    res.json(enhanced);
   } catch (err) {
     if (req.files) req.files.forEach(f => fs.existsSync(f.path) && fs.unlinkSync(f.path));
+    console.error('Update product error:', err);
     res.status(400).json({ message: err.message || 'فشل تحديث المنتج' });
   }
 });
 
-// باقي الروتات (ما فيهاش أي مشكلة)
+// باقي الروتات (مع إضافة pairPrice في اللي بيرجع منتج)
 router.put('/:id/text-update', auth, isVendor, async (req, res) => {
   try {
+    const { name, type, price, quantityPerCarton, manufacturer, description } = req.body;
+
+    // Validation إضافي
+    if (price !== undefined && (isNaN(price) || Number(price) <= 0)) {
+      return res.status(400).json({ message: 'السعر لازم يكون رقم موجب أكبر من صفر' });
+    }
+    if (quantityPerCarton !== undefined && 
+        (isNaN(quantityPerCarton) || Number(quantityPerCarton) < 1 || !Number.isInteger(Number(quantityPerCarton)))) {
+      return res.status(400).json({ message: 'عدد الأجواز في الكرتونة لازم يكون رقم صحيح موجب ≥ 1' });
+    }
+
     const updates = {
-      name: req.body.name,
-      type: req.body.type,
-      price: Number(req.body.price),
-      quantityPerCarton: Number(req.body.quantityPerCarton),
-      manufacturer: req.body.manufacturer,
-      description: req.body.description || '',
+      name,
+      type,
+      price: price !== undefined ? Number(price) : undefined,
+      quantityPerCarton: quantityPerCarton !== undefined ? Number(quantityPerCarton) : undefined,
+      manufacturer,
+      description: description || '',
     };
+
     const product = await Product.findOneAndUpdate(
       { _id: req.params.id, vendor: req.user.id },
       updates,
       { new: true, runValidators: true }
     ).populate('vendor', 'name');
+
     if (!product) return res.status(404).json({ message: 'المنتج غير موجود أو ليس ملكك' });
+
+    const enhanced = enhanceProductResponse(product);
+
     const io = req.app.get('io');
-    if (io) io.to('public_products').emit('productUpdated', product);
-    res.json(product);
+    if (io) io.to('public_products').emit('productUpdated', enhanced);
+
+    res.json(enhanced);
   } catch (err) {
     console.error('Text update error:', err);
     res.status(400).json({ message: err.message || 'فشل تحديث البيانات' });
@@ -258,10 +328,15 @@ router.put('/:id/update', auth, isVendor, async (req, res) => {
       { updatedAt: new Date() },
       { new: true }
     ).populate('vendor', 'name');
+
     if (!product) return res.status(404).json({ message: 'المنتج غير موجود' });
+
+    const enhanced = enhanceProductResponse(product);
+
     const io = req.app.get('io');
-    if (io) io.to('public_products').emit('productUpdated', product);
-    res.json(product);
+    if (io) io.to('public_products').emit('productUpdated', enhanced);
+
+    res.json(enhanced);
   } catch (err) {
     res.status(400).json({ message: err.message });
   }
@@ -269,14 +344,20 @@ router.put('/:id/update', auth, isVendor, async (req, res) => {
 
 router.put('/:id/approve', auth, isAdmin, async (req, res) => {
   try {
-    const product = await Product.findByIdAndUpdate(req.params.id, { approved: true }, { new: true }).populate('vendor', 'name');
+    const product = await Product.findByIdAndUpdate(req.params.id, { approved: true }, { new: true })
+      .populate('vendor', 'name');
+
     if (!product) return res.status(404).json({ message: 'المنتج غير موجود' });
+
+    const enhanced = enhanceProductResponse(product);
+
     const io = req.app.get('io');
     if (io) {
-      io.to('public_products').emit('productUpdated', product);
-      io.to(`vendor_${product.vendor._id}`).emit('productApproved', product);
+      io.to('public_products').emit('productUpdated', enhanced);
+      io.to(`vendor_${product.vendor._id}`).emit('productApproved', enhanced);
     }
-    res.json(product);
+
+    res.json(enhanced);
   } catch (err) {
     res.status(400).json({ message: err.message });
   }
@@ -284,14 +365,20 @@ router.put('/:id/approve', auth, isAdmin, async (req, res) => {
 
 router.put('/:id/unapprove', auth, isAdmin, async (req, res) => {
   try {
-    const product = await Product.findByIdAndUpdate(req.params.id, { approved: false }, { new: true }).populate('vendor', 'name');
+    const product = await Product.findByIdAndUpdate(req.params.id, { approved: false }, { new: true })
+      .populate('vendor', 'name');
+
     if (!product) return res.status(404).json({ message: 'المنتج غير موجود' });
+
+    const enhanced = enhanceProductResponse(product);
+
     const io = req.app.get('io');
     if (io) {
       io.to('public_products').emit('productDeleted', { _id: product._id });
-      io.to(`vendor_${product.vendor._id}`).emit('productUnapproved', product);
+      io.to(`vendor_${product.vendor._id}`).emit('productUnapproved', enhanced);
     }
-    res.json(product);
+
+    res.json(enhanced);
   } catch (err) {
     res.status(400).json({ message: err.message });
   }
@@ -301,9 +388,11 @@ router.delete('/:id', auth, async (req, res) => {
   try {
     const product = await Product.findById(req.params.id);
     if (!product) return res.status(404).json({ message: 'المنتج غير موجود' });
+
     if (req.user.role !== 'admin' && product.vendor.toString() !== req.user.id) {
       return res.status(403).json({ message: 'غير مصرح' });
     }
+
     await Order.updateMany(
       { product: req.params.id, status: { $nin: ['shipped', 'delivered', 'rejected'] } },
       { status: 'rejected' }
@@ -313,6 +402,7 @@ router.delete('/:id', auth, async (req, res) => {
     const usedFiles = await Order.distinct('selectedImage', {
       selectedImage: { $in: [...product.images, ...product.videos] }
     });
+
     const keep = new Set(usedFiles.map(f => f.toString()));
     [...product.images, ...product.videos].forEach(f => {
       if (!keep.has(f)) {
@@ -322,11 +412,13 @@ router.delete('/:id', auth, async (req, res) => {
     });
 
     await Product.findByIdAndDelete(req.params.id);
+
     const io = req.app.get('io');
     if (io) {
       io.to('public_products').emit('productDeleted', { _id: req.params.id });
       io.emit('ordersUpdated');
     }
+
     res.json({ message: 'تم حذف المنتج بنجاح' });
   } catch (err) {
     console.error('Delete product error:', err);
@@ -342,6 +434,7 @@ router.post('/cleanup-orphaned-files', auth, isAdmin, async (req, res) => {
     products.forEach(p => {
       [...p.images, ...p.videos].forEach(f => usedInProducts.add(f));
     });
+
     const allUsed = new Set([...usedInOrders, ...Array.from(usedInProducts)]);
 
     const deleteOrphaned = (dir) => {
@@ -360,7 +453,9 @@ router.post('/cleanup-orphaned-files', auth, isAdmin, async (req, res) => {
         }
       });
     };
+
     deleteOrphaned(UPLOADS_DIR);
+
     res.json({ message: 'تم تنظيف الملفات اليتيمة بنجاح' });
   } catch (err) {
     console.error('Cleanup error:', err);
@@ -371,7 +466,8 @@ router.post('/cleanup-orphaned-files', auth, isAdmin, async (req, res) => {
 router.get('/', async (req, res) => {
   try {
     const products = await Product.find({ approved: true }).populate('vendor', 'name');
-    res.json(products);
+    const enhanced = products.map(enhanceProductResponse);
+    res.json(enhanced);
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
@@ -380,7 +476,8 @@ router.get('/', async (req, res) => {
 router.get('/all-products', auth, isAdmin, async (req, res) => {
   try {
     const products = await Product.find({}).populate('vendor', 'name');
-    res.json(products);
+    const enhanced = products.map(enhanceProductResponse);
+    res.json(enhanced);
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
@@ -389,7 +486,8 @@ router.get('/all-products', auth, isAdmin, async (req, res) => {
 router.get('/vendor/:vendorId', async (req, res) => {
   try {
     const products = await Product.find({ vendor: req.params.vendorId, approved: true }).populate('vendor', 'name');
-    res.json(products);
+    const enhanced = products.map(enhanceProductResponse);
+    res.json(enhanced);
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
@@ -398,7 +496,8 @@ router.get('/vendor/:vendorId', async (req, res) => {
 router.get('/my-products', auth, isVendor, async (req, res) => {
   try {
     const products = await Product.find({ vendor: req.user.id }).populate('vendor', 'name');
-    res.json(products);
+    const enhanced = products.map(enhanceProductResponse);
+    res.json(enhanced);
   } catch (err) {
     res.status(500).json({ message: err.message });
   }

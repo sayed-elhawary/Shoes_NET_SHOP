@@ -39,7 +39,7 @@ const CreateCustomer = () => {
   const fetchCustomers = async () => {
     try {
       const token = localStorage.getItem('token');
-      const res = await axios.get(`${process.env.REACT_APP_API_URL}/api/auth/customers`, {
+      const res = await axios.get(`${process.env.REACT_APP_API_URL}/api/auth/admin/customers`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       setCustomers(res.data);

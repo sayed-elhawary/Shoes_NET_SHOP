@@ -42,10 +42,33 @@ const customerSchema = new mongoose.Schema({
     type: Date,
     default: Date.now,
   },
-  // ==== NEW FIELD ====
+  // ==== حالة الاتصال الحالية (للسوكيت) ====
   isOnline: {
     type: Boolean,
     default: false,
+  },
+  // ==== NEW: FCM Token للإشعارات حتى لو التطبيق مقفول ====
+  fcmToken: {
+    type: String,
+    default: null,
+    trim: true,
+  },
+  // ────────────────────────────────────────────────
+  // الحقول الجديدة لتعديل الملف الشخصي
+  // ────────────────────────────────────────────────
+  profilePicture: {
+    type: String,
+    default: null, // مثال: "profiles/64f8a123456789abc1234567-avatar.jpg"
+  },
+  secondaryPhones: {
+    type: [String],
+    default: [],
+    validate: {
+      validator: function (v) {
+        return v.every(phone => /^\d{11}$/.test(phone));
+      },
+      message: 'كل رقم هاتف إضافي يجب أن يكون 11 رقمًا',
+    },
   },
 });
 

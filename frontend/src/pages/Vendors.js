@@ -7,12 +7,19 @@ import { Search } from 'lucide-react';
 const VendorCard = ({ vendor }) => {
   const apiUrl = process.env.REACT_APP_API_URL;
 
+  // المنطق الذكي لاختيار الصورة
+  const displayImage = vendor.profilePicture
+    ? `${apiUrl}/Uploads/${vendor.profilePicture}`
+    : vendor.logo
+      ? `${apiUrl}/Uploads/${vendor.logo}`
+      : `${apiUrl}/Uploads/placeholder-image.jpg`;
+
   return (
     <div className="bg-[#242526]/90 backdrop-blur-xl rounded-2xl shadow-2xl border border-gray-700/50 overflow-hidden flex flex-col transition-all duration-300 hover:shadow-3xl hover:border-red-600/30">
       <div className="p-6 flex justify-center items-center flex-1 bg-gradient-to-b from-transparent to-[#1a1b1c]/50">
         <img
-          src={vendor.logo ? `${apiUrl}/Uploads/${vendor.logo}` : `${apiUrl}/Uploads/placeholder-image.jpg`}
-          alt={`لوجو ${vendor.name}`}
+          src={displayImage}
+          alt={`صورة ${vendor.name}`}
           className="w-32 h-32 object-contain rounded-xl border border-gray-600 shadow-lg"
           loading="lazy"
           onError={(e) => {
@@ -20,7 +27,6 @@ const VendorCard = ({ vendor }) => {
           }}
         />
       </div>
-
       <div className="p-5 space-y-3 text-right border-t border-gray-700 bg-gradient-to-t from-[#1f2021] to-transparent">
         <h3 className="text-xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-red-400 to-red-600">
           {vendor.name}
@@ -47,7 +53,7 @@ const Vendors = () => {
 
   useEffect(() => {
     const controller = new AbortController();
-    
+
     const fetchVendors = async () => {
       setLoading(true);
       try {
@@ -64,7 +70,6 @@ const Vendors = () => {
         setLoading(false);
       }
     };
-
     fetchVendors();
     return () => controller.abort();
   }, []);

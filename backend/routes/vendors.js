@@ -2,13 +2,14 @@
 const express = require('express');
 const router = express.Router();
 const Vendor = require('../models/Vendor');
-const Product = require('../models/Product'); // تم إضافته هنا
+const Product = require('../models/Product');
 const auth = require('../middleware/auth');
 const isAdmin = require('../middleware/isAdmin');
 const bcrypt = require('bcryptjs');
 const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
+
 // إعداد multer
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
@@ -23,18 +24,20 @@ const storage = multer.diskStorage({
   }
 });
 const upload = multer({ storage });
-// === جلب التجار (مع رقم الهاتف) ===
+
+// === جلب التجار (مع رقم الهاتف وصورة البروفايل) ===
 router.get('/', async (req, res) => {
   try {
-    const vendors = await Vendor.find().select('_id name email description logo phone').lean();
+    const vendors = await Vendor.find().select('_id name email description logo phone profilePicture').lean();
     res.json(vendors);
   } catch (err) {
     console.error('Error fetching vendors:', err);
     res.status(500).json({ message: 'خطأ في جلب التجار: ' + err.message });
   }
 });
-// === إنشاء تاجر ===
-router.post('/', auth, isAdmin, upload.single('logo'), async (req, res) => {
+
+// === إنشاء تاجر (للأدمن فقط) ===
+router.post('/', auth, isAdmin, upload.fields([{ name: 'logo', maxCount: 1 }, { name: 'profilePicture', maxCount: 1 }]), async (req, res) => {
   const { name, email, password, description, phone } = req.body;
   try {
     if (!name || !email || !password || !phone) {
@@ -55,7 +58,8 @@ router.post('/', auth, isAdmin, upload.single('logo'), async (req, res) => {
       password: hashedPassword,
       description: description || '',
       phone,
-      logo: req.file ? req.file.filename : null
+      logo: req.files['logo'] ? req.files['logo'][0].filename : null,
+      profilePicture: req.files['profilePicture'] ? req.files['profilePicture'][0].filename : null
     });
     await vendor.save();
     const savedVendor = await Vendor.findById(vendor._id).select('-password');
@@ -65,8 +69,9 @@ router.post('/', auth, isAdmin, upload.single('logo'), async (req, res) => {
     res.status(400).json({ message: 'خطأ في إنشاء التاجر: ' + err.message });
   }
 });
-// === تعديل تاجر ===
-router.put('/:id', auth, isAdmin, upload.single('logo'), async (req, res) => {
+
+// === تعديل تاجر (للأدمن فقط) ===
+router.put('/:id', auth, isAdmin, upload.fields([{ name: 'logo', maxCount: 1 }, { name: 'profilePicture', maxCount: 1 }]), async (req, res) => {
   const { id } = req.params;
   const { name, email, password, description, phone } = req.body;
   try {
@@ -95,8 +100,7 @@ router.put('/:id', auth, isAdmin, upload.single('logo'), async (req, res) => {
     if (description !== undefined) {
       vendor.description = description;
     }
-    if (req.file) {
-      // حذف اللوجو القديم
+    if (req.files['logo']) {
       if (vendor.logo) {
         const oldPath = path.join(__dirname, '..', 'Uploads', vendor.logo);
         if (fs.existsSync(oldPath)) {
@@ -107,7 +111,20 @@ router.put('/:id', auth, isAdmin, upload.single('logo'), async (req, res) => {
           }
         }
       }
-      vendor.logo = req.file.filename;
+      vendor.logo = req.files['logo'][0].filename;
+    }
+    if (req.files['profilePicture']) {
+      if (vendor.profilePicture) {
+        const oldProfilePath = path.join(__dirname, '..', 'Uploads', vendor.profilePicture);
+        if (fs.existsSync(oldProfilePath)) {
+          try {
+            fs.unlinkSync(oldProfilePath);
+          } catch (err) {
+            console.error('Failed to delete old profilePicture:', err);
+          }
+        }
+      }
+      vendor.profilePicture = req.files['profilePicture'][0].filename;
     }
     await vendor.save();
     const updatedVendor = await Vendor.findById(id).select('-password');
@@ -117,6 +134,7 @@ router.put('/:id', auth, isAdmin, upload.single('logo'), async (req, res) => {
     res.status(400).json({ message: 'خطأ في تعديل التاجر: ' + err.message });
   }
 });
+
 // === حذف تاجر (مع حذف المنتجات والملفات) ===
 router.delete('/:id', auth, isAdmin, async (req, res) => {
   const { id } = req.params;
@@ -136,7 +154,18 @@ router.delete('/:id', auth, isAdmin, async (req, res) => {
         }
       }
     }
-    // 2. جلب جميع المنتجات
+    // 2. حذف صورة البروفايل إذا موجودة
+    if (vendor.profilePicture) {
+      const profilePath = path.join(__dirname, '..', 'Uploads', vendor.profilePicture);
+      if (fs.existsSync(profilePath)) {
+        try {
+          fs.unlinkSync(profilePath);
+        } catch (err) {
+          console.error('Failed to delete vendor profilePicture:', err);
+        }
+      }
+    }
+    // 3. جلب جميع المنتجات
     const products = await Product.find({ vendor: id }).lean();
     for (const product of products) {
       // حذف الصور
@@ -168,7 +197,7 @@ router.delete('/:id', auth, isAdmin, async (req, res) => {
       // حذف المنتج من القاعدة
       await Product.deleteOne({ _id: product._id });
     }
-    // 3. حذف التاجر
+    // 4. حذف التاجر
     await Vendor.deleteOne({ _id: id });
     res.json({ message: 'تم حذف التاجر وجميع منتجاته وملفاته بنجاح' });
   } catch (err) {
@@ -176,4 +205,146 @@ router.delete('/:id', auth, isAdmin, async (req, res) => {
     res.status(500).json({ message: 'خطأ في حذف التاجر: ' + err.message });
   }
 });
+
+// جديد: جلب التجار المعلقين (للأدمن)
+router.get('/pending', auth, async (req, res) => {
+  try {
+    if (req.user.role !== 'admin') {
+      return res.status(403).json({ message: 'غير مصرح' });
+    }
+    const pending = await Vendor.find({ isPending: true }).select('-password');
+    res.json(pending);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// جديد: موافقة على تاجر
+router.post('/approve', auth, async (req, res) => {
+  try {
+    if (req.user.role !== 'admin') {
+      return res.status(403).json({ message: 'غير مصرح: للأدمن فقط' });
+    }
+    const { phone } = req.body;
+    const vendor = await Vendor.findOne({ phone });
+    if (!vendor) {
+      return res.status(404).json({ message: 'التاجر غير موجود' });
+    }
+    if (!vendor.isPending) {
+      return res.status(400).json({ message: 'التاجر ليس في حالة انتظار' });
+    }
+    vendor.isPending = false;
+    vendor.isApproved = true;
+    await vendor.save();
+    res.json({ message: 'تمت الموافقة على التاجر بنجاح' });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// جديد: رفض تاجر (مع سبب اختياري)
+router.post('/reject', auth, async (req, res) => {
+  try {
+    if (req.user.role !== 'admin') {
+      return res.status(403).json({ message: 'غير مصرح: للأدمن فقط' });
+    }
+    const { phone, reason } = req.body;
+    const vendor = await Vendor.findOne({ phone });
+    if (!vendor) {
+      return res.status(404).json({ message: 'التاجر غير موجود' });
+    }
+    if (!vendor.isPending) {
+      return res.status(400).json({ message: 'التاجر ليس في حالة انتظار' });
+    }
+    // حذف صورة البروفايل إذا موجودة
+    if (vendor.profilePicture) {
+      const profilePath = path.join(__dirname, '..', 'Uploads', vendor.profilePicture);
+      if (fs.existsSync(profilePath)) {
+        try {
+          fs.unlinkSync(profilePath);
+        } catch (err) {
+          console.error('Failed to delete profile picture:', err);
+        }
+      }
+    }
+    await Vendor.deleteOne({ _id: vendor._id });
+    res.json({ message: `تم رفض الطلب: ${reason || 'لا يوجد سبب'}` });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// جلب بيانات التاجر الحالي (للوحة التحكم /me)
+router.get('/me', auth, async (req, res) => {
+  try {
+    if (req.user.role !== 'vendor') {
+      return res.status(403).json({ message: 'غير مصرح' });
+    }
+    const vendor = await Vendor.findById(req.user.id)
+      .select('name email phone description logo profilePicture -password -__v');
+    if (!vendor) return res.status(404).json({ message: 'التاجر غير موجود' });
+    res.json(vendor);
+  } catch (err) {
+    res.status(500).json({ message: 'خطأ في السيرفر' });
+  }
+});
+
+// جديد: تعديل بيانات التاجر الشخصية + صورة البروفايل (للتاجر نفسه فقط)
+router.put('/profile', auth, upload.single('profilePicture'), async (req, res) => {
+  try {
+    // التأكد من أن المستخدم تاجر
+    if (req.user.role !== 'vendor') {
+      return res.status(403).json({ message: 'غير مصرح: للتجار فقط' });
+    }
+
+    const vendor = await Vendor.findById(req.user.id);
+    if (!vendor) {
+      return res.status(404).json({ message: 'التاجر غير موجود' });
+    }
+
+    const { name, phone, description } = req.body;
+
+    // تحديث البيانات النصية إذا وُجدت
+    if (name) vendor.name = name;
+    if (phone && phone !== vendor.phone) {
+      const existingPhone = await Vendor.findOne({ phone, _id: { $ne: req.user.id } });
+      if (existingPhone) {
+        return res.status(400).json({ message: 'رقم الهاتف مستخدم بالفعل' });
+      }
+      vendor.phone = phone;
+    }
+    if (description !== undefined) vendor.description = description;
+
+    // تحديث الصورة إذا تم رفع صورة جديدة
+    if (req.file) {
+      // حذف الصورة القديمة لو موجودة
+      if (vendor.profilePicture) {
+        const oldPath = path.join(__dirname, '..', 'Uploads', vendor.profilePicture);
+        if (fs.existsSync(oldPath)) {
+          try {
+            fs.unlinkSync(oldPath);
+          } catch (err) {
+            console.error('Failed to delete old profilePicture:', err);
+          }
+        }
+      }
+      vendor.profilePicture = req.file.filename;
+    }
+
+    await vendor.save();
+
+    // إرجاع البيانات المحدثة بدون كلمة المرور
+    const updatedVendor = await Vendor.findById(req.user.id)
+      .select('name email phone description logo profilePicture -password -__v');
+
+    res.json({ 
+      message: 'تم تحديث بيانات البروفايل بنجاح', 
+      vendor: updatedVendor 
+    });
+  } catch (err) {
+    console.error('Error updating vendor profile:', err);
+    res.status(500).json({ message: 'خطأ في تحديث البروفايل: ' + err.message });
+  }
+});
+
 module.exports = router;

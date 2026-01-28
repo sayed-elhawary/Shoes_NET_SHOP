@@ -1,5 +1,5 @@
 // frontend/src/App.js
-import { Routes, Route } from 'react-router-dom';
+import { Routes, Route, useNavigate } from 'react-router-dom';
 import Home from './pages/Home';
 import VendorDashboard from './pages/VendorDashboard';
 import AdminDashboard from './pages/AdminDashboard';
@@ -12,7 +12,11 @@ import VendorProducts from './pages/VendorProducts';
 import Vendors from './pages/Vendors';
 import Navbar from './components/Navbar';
 import PendingCustomers from './pages/PendingCustomers';
+import Chats from './pages/Chats';           // ← تمت الإضافة
+import ProfileEdit from './pages/ProfileEdit'; // ← تمت الإضافة
+
 import { useState, useEffect } from 'react';
+
 // استيراد Capacitor Preferences و Platform
 import { Preferences } from '@capacitor/preferences';
 import { Capacitor } from '@capacitor/core';
@@ -22,49 +26,57 @@ import { AppUpdate } from '@capawesome/capacitor-app-update';
 function App() {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [userRole, setUserRole] = useState(null);
+  const [userId, setUserId] = useState(null);
 
-  // دالة محسنة للتحقق من حالة التوثيق (Preferences أولاً → localStorage ثانياً + retry)
+  const navigate = useNavigate();
+
+  // دالة محسنة للتحقق من حالة التوثيق
   const checkAuth = async () => {
     let token = null;
     let role = null;
+    let currentUserId = null;
 
-    // على الموبايل: جرب Preferences أولاً (الأساسي والأقوى في Capacitor)
     if (Capacitor.isNativePlatform()) {
       try {
         const tokenRes = await Preferences.get({ key: 'token' });
         token = tokenRes.value;
-
         if (token) {
           const roleRes = await Preferences.get({ key: 'role' });
           role = roleRes.value || null;
-          
-          // جلب userId كمان
+
           const userIdRes = await Preferences.get({ key: 'userId' });
-          
-          // مزامنة فورية مع localStorage عشان كل الكود يشتغل مع بعضه
+          currentUserId = userIdRes.value || null;
+
           localStorage.setItem('token', token);
           localStorage.setItem('role', role || '');
-          localStorage.setItem('userId', userIdRes.value || '');
-          
-          console.log('✅ Auth restored from Preferences:', { token: token ? 'exists' : 'null', role });
+          localStorage.setItem('userId', currentUserId || '');
+
+          console.log('✅ Auth restored from Preferences:', {
+            token: token ? 'exists' : 'null',
+            role,
+          });
         }
       } catch (e) {
         console.warn('Preferences read error:', e);
       }
     }
 
-    // لو مفيش token في Preferences، جرب localStorage (احتياطي أو ويب)
     if (!token) {
       token = localStorage.getItem('token');
       role = localStorage.getItem('role');
-      console.log('🔄 Auth fallback to localStorage:', { token: token ? 'exists' : 'null', role });
+      currentUserId = localStorage.getItem('userId');
+
+      console.log('🔄 Auth fallback to localStorage:', {
+        token: token ? 'exists' : 'null',
+        role,
+      });
     }
 
-    // تحديث الحالة النهائية
     const hasToken = !!token;
     setIsAuthenticated(hasToken);
     setUserRole(role);
-    
+    setUserId(currentUserId);
+
     return hasToken;
   };
 
@@ -73,19 +85,18 @@ function App() {
     // فحص فوري
     checkAuth();
 
-    // Retry بعد 1 ثانية (مهم لـ Capacitor بعد restart app)
+    // Retry بعد 1 ثانية (مهم لـ Capacitor بعد إعادة التشغيل)
     const retryTimer = setTimeout(async () => {
       console.log('🔄 Auth retry after app restart...');
       await checkAuth();
     }, 1000);
 
-    // استمع للتغييرات في التوثيق (لوجين/لوج أوت)
+    // استمع للتغييرات في التوثيق (login/logout)
     const handleAuthChange = async () => {
       console.log('🔄 Auth change detected, rechecking...');
       await checkAuth();
     };
 
-    // استمع لأحداث متعددة
     window.addEventListener('storage', handleAuthChange);
     window.addEventListener('authChange', handleAuthChange);
     window.addEventListener('focus', checkAuth); // مهم لما ترجع للتطبيق
@@ -104,17 +115,13 @@ function App() {
       if (Capacitor.getPlatform() !== 'android') return;
       try {
         const info = await AppUpdate.getAppUpdateInfo();
-        // تحديث فوري (Immediate) - يمنع استخدام التطبيق لحد ما يتحدث
         if (
           info.updateAvailability === 'UPDATE_AVAILABLE' &&
           info.immediateUpdateAllowed
         ) {
           await AppUpdate.performImmediateUpdate();
-        }
-        // تحديث مرن (Flexible) - يحمل في الخلفية
-        else if (info.updateAvailability === 'UPDATE_AVAILABLE') {
+        } else if (info.updateAvailability === 'UPDATE_AVAILABLE') {
           await AppUpdate.startFlexibleUpdate();
-          // يمكنك إضافة completeFlexibleUpdate بعد تحميل كامل إذا أردت
         }
       } catch (error) {
         console.log('فشل فحص التحديث:', error);
@@ -125,22 +132,31 @@ function App() {
 
   return (
     <>
-      {/* شرط محسن: Navbar تظهر لو فيه token في أي مكان + state */}
+      {/* Navbar تظهر إذا كان فيه توكن (سواء في الـ state أو localStorage مباشرة) */}
       {(isAuthenticated || localStorage.getItem('token')) && <Navbar />}
-      
+
       <Routes>
         <Route path="/" element={<Home />} />
         <Route path="/login" element={<Login />} />
+
+        {/* الصفحات الرئيسية */}
         <Route path="/vendor" element={<VendorDashboard />} />
         <Route path="/admin" element={<AdminDashboard />} />
         <Route path="/orders" element={<Orders />} />
+
+        {/* صفحات الإدارة */}
         <Route path="/create-vendor" element={<CreateVendor />} />
         <Route path="/create-customer" element={<CreateCustomer />} />
         <Route path="/block-customer" element={<BlockCustomer />} />
+        <Route path="/admin/pending-customers" element={<PendingCustomers />} />
+
+        {/* صفحات المنتجات والموردين */}
         <Route path="/vendors" element={<Vendors />} />
         <Route path="/vendors/:vendorId/products" element={<VendorProducts />} />
-        {/* صفحة طلبات التسجيل المعلقة - للأدمن فقط */}
-        <Route path="/admin/pending-customers" element={<PendingCustomers />} />
+
+        {/* الصفحات الناقصة - تمت إضافتها */}
+        <Route path="/chats" element={<Chats />} />
+        <Route path="/profile/edit" element={<ProfileEdit />} />
       </Routes>
     </>
   );
